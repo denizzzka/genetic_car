@@ -212,6 +212,7 @@ Nullable!Frame frameFromAst(const Ast ast)
     const vec3 steerPos = ast.seed + (cg.frontPoint - cg.seed);
     const size_t steerIdx = addNode(steerPos, false, 0.0f);
     result.beams ~= Beam(0, steerIdx, columnRadius);
+    result.steerNode = steerIdx;
 
     float heading = ast.heading;
     auto turtleDelta = (float dx, float dy, float dz) {

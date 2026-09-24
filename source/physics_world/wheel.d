@@ -92,6 +92,13 @@ final class WheelAxleJoint : NewtonUserConstraint
         masterRightLocal_ = unit(cross(masterPinLocal_, masterUpLocal_));
     }
 
+    /// Переставить пивот в локальных координатах мастера: рулевое колесо
+    /// уезжает вместе с повёрнутым рулевым сектором каркаса.
+    void pivotLocal(vec3 pivot)
+    {
+        pivotMasterLocal_ = pivot;
+    }
+
     /// Unit vector or zero — the axle is always defined, but guard the /0.
     private static vec3 unit(vec3 v)
     {

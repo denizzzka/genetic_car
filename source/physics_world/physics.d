@@ -75,6 +75,10 @@ enum float wheelLaunchSurfaceSpeed = 15.0f / 3.6f;
 /// ступицы: подъём колеса на крене или отрыве переворотом не является.
 enum float maxTiltDegrees = 40.0f;
 
+/// Предел активного сервопривода руля: сколько он может довернуть передний
+/// сектор каркаса в плоскость курса в каждую сторону.
+enum float maxSteerDegrees = 45.0f;
+
 /// Застой по курсу: машина, которая столько секунд симуляции не набирает
 /// нового продвижения вперёд по курсу (-Y каркаса), сходит с дистанции.
 enum double stallSeconds = 30.0;
@@ -119,6 +123,7 @@ Frame placedFrame(const Frame f)
     r.beams = f.beams.dup;
     r.anchors = f.anchors.dup;
     r.motorPower = f.motorPower;
+    r.steerNode = f.steerNode;
     foreach (ref n; r.nodes)
         n.pos += off;
     return r;

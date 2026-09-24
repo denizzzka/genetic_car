@@ -1,7 +1,7 @@
 module physics_world.car;
 
 import std.math;
-import std.algorithm : min, max;
+import std.algorithm : min, max, clamp;
 
 import dlib.core.memory;
 import dlib.math.vector;
@@ -248,6 +248,35 @@ bool canDrive(const Frame f)
     return false;
 }
 
+/// Предел сервопривода руля в радианах: доворот переднего сектора к курсу
+/// (см. `maxSteerDegrees` в physics.d).
+private enum float maxSteerRad = cast(float)(maxSteerDegrees * PI / 180.0);
+
+/// Угол сервопривода руля: доворот к курсу (-Y) по проекции «вперёд» рамы
+/// на плоскость земли, лимит `maxSteerRad`.
+private float steerServoAngle(const vec3 fwd)
+{
+    const float l = fwd.length;
+    if (l < 1e-5f)
+        return 0.0f;
+    const float yaw = atan2(fwd.x / l, -fwd.y / l);
+    return -clamp(yaw, -maxSteerRad, maxSteerRad);
+}
+
+unittest
+{
+    // Серво: прямо без доворота, отворот вбок кладёт сектор к курсу (±45°).
+    assert(abs(steerServoAngle(vec3(0.0f, -1.0f, 0.0f))) < 1e-6f,
+        "прямо по курсу — без доворота");
+    const float s = sin(0.1f);
+    assert(abs(steerServoAngle(vec3(s, -cos(0.1f), 0.0f)) + 0.1f) < 1e-5f,
+        "лёгкий отворот доворачивает обратно на столько же");
+    assert(abs(steerServoAngle(vec3(1.0f, 0.0f, 0.0f)) + maxSteerRad) < 1e-6f,
+        "левый борт упирается в лимит");
+    assert(abs(steerServoAngle(vec3(-1.0f, 0.0f, 0.0f)) - maxSteerRad) < 1e-6f,
+        "правый борт упирается в лимит");
+}
+
 /// Роль тела в заезде: колбэки Newton прыгают по ней на нужную обработку.
 private enum BodyKind
 {
@@ -391,6 +420,24 @@ final class BuggyPhysics
     /// новый рекорд набега сбрасывает `stallTime_`.
     private float forwardMinY_ = float.max;
 
+/// Секция руля: рулевые узлы — компонента связности ноды `Frame.steerNode`
+/// через балки, минуя кабину (узел 0); такие балки поворачивает сервопривод.
+private bool[] steerBeam_;
+    private bool[] steerNodeIn_;
+    private bool hasSteering_ = false;
+
+    /// Пивот сервопривода (рулевая нода) и текущий доворот сектора в
+    /// локальных координатах мастера.
+    private vec3 steerPivotLocal_ = origin;
+    private float steerAngle_ = 0.0f;
+    private float lastSteerAngle_ = 0.0f;
+
+    /// Шарниры колёс и их стартовые пивоты: колесо рулевого узла уезжает
+    /// вместе с поворачиваемой секцией.
+    private WheelAxleJoint[] wheelJoints_;
+    private vec3[] wheelPivot0_;
+    private bool[] steerWheel_;
+
     /// Машина-основа
     private const Buggy buggy_;
 
@@ -438,6 +485,7 @@ final class BuggyPhysics
         // Каркас в Buggy уже разложен конструктором (center + на землю).
         buildGround();
         buildFrame();
+        buildSteering();
         buildWheels();
         beamFail_ = BeamFailure.none;
     }
@@ -478,6 +526,14 @@ final class BuggyPhysics
         wheelNodes.length = 0;
         wheelDriveSign.length = 0;
         wheelAxialMom.length = 0;
+        wheelJoints_.length = 0;
+        wheelPivot0_.length = 0;
+        steerWheel_.length = 0;
+        steerBeam_.length = 0;
+        steerNodeIn_.length = 0;
+        hasSteering_ = false;
+        steerAngle_ = 0.0f;
+        lastSteerAngle_ = 0.0f;
         beamFail_ = BeamFailure.none;
     }
 
@@ -496,7 +552,8 @@ final class BuggyPhysics
         applyWheelSpinGovernor(dt);
         world.update(dt);
         syncBodies();
-        updateBeamPuppets();
+        updateSteering(dt);
+        updateBeamPuppets(dt);
         updateStall(dt);
         if (terrainWorld_ !is null && master !is null)
             terrainWorld_.updateAround(toCarPos(master.position.xyz));
@@ -952,10 +1009,64 @@ final class BuggyPhysics
         }
     }
 
+    /// Секция руля: компонента связности рулевой ноды через балки, минуя
+    /// кабину (узел 0). Пивот — нода в локальных координатах мастера.
+    private void buildSteering()
+    {
+        const Frame fr = buggy_.frame;
+        steerBeam_.length = fr.beams.length;
+        steerNodeIn_.length = fr.nodes.length;
+        if (fr.steerNode < 0 || fr.steerNode >= fr.nodes.length)
+            return;
+        steerNodeIn_[fr.steerNode] = true;
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (i, b; fr.beams)
+            {
+                if (b.a == 0 || b.b == 0)
+                    continue;
+                if (steerNodeIn_[b.a] != steerNodeIn_[b.b])
+                {
+                    steerNodeIn_[b.a] = true;
+                    steerNodeIn_[b.b] = true;
+                    changed = true;
+                }
+            }
+        }
+        foreach (i, b; fr.beams)
+            if (steerNodeIn_[b.a] && steerNodeIn_[b.b])
+                steerBeam_[i] = true;
+        size_t n;
+        foreach (inNode; steerNodeIn_)
+            if (inNode)
+                n++;
+        hasSteering_ = n > 1;
+        const vec3 p = fr.nodes[fr.steerNode].pos;
+        steerPivotLocal_ =
+            master.rotation.conj.rotate(toNewtonPos(p) - master.position.xyz);
+    }
+
+    /// Угол сервопривода по текущему курсу рамы (после шага симуляции):
+    /// отворот вбок кладёт передний сектор обратно к курсу с лимитом.
+    private void updateSteering(double dt)
+    {
+        if (master is null || !hasSteering_)
+        {
+            steerAngle_ = 0.0f;
+            lastSteerAngle_ = 0.0f;
+            return;
+        }
+        Quaternionf mTrue = master.rotation.conj;
+        const vec3 fC = toCarPos(mTrue.rotate(Vector3f(0.0f, 0.0f, 1.0f)));
+        steerAngle_ = steerServoAngle(vec3(fC.x, fC.y, 0.0f));
+    }
+
     /// Пересчёт тел балок из мастера после шага симуляции: рама следует за
-    /// своим центром масс как монолит. Скорости тоже приравниваются, чтобы
-    /// контакты колёс считались против согласованного движения каркаса.
-    private void updateBeamPuppets()
+    /// своим центром масс как монолит. Балки рулевой секции и колёса её узлов
+    /// дополнительно поворачиваются сервоприводом вокруг рулевой ноды.
+    private void updateBeamPuppets(double dt)
     {
         if (master is null)
             return;
@@ -964,18 +1075,45 @@ final class BuggyPhysics
         // readback по правилу из toMatrix4x4 обращается. Везде дальше истинное
         // вращение получаем через `.conj`.
         Quaternionf mTrue = master.rotation.conj;
+        const bool turning = hasSteering_ && abs(steerAngle_) > 1e-6f;
+        Quaternionf steer;
+        if (turning)
+            steer = rotationQuaternion(Vector3f(0.0f, 1.0f, 0.0f), steerAngle_);
+        const float dTheta = dt > 0.0
+            ? (steerAngle_ - lastSteerAngle_) / cast(float)dt : 0.0f;
+        const vec3 omega = turning
+            ? mTrue.rotate(Vector3f(0.0f, 1.0f, 0.0f)) * dTheta : origin;
         foreach (i, b; beamBodies)
         {
             if (b is null)
                 continue;
-            const vec3 r = mTrue.rotate(beamLocal[i]);
+            vec3 rc;
+            Quaternionf q;
+            if (turning && steerBeam_[i])
+            {
+                rc = steerPivotLocal_ + steer.rotate(beamLocal[i] - steerPivotLocal_);
+                q = mTrue * steer * beamLocalQuat[i];
+            }
+            else
+            {
+                rc = beamLocal[i];
+                q = mTrue * beamLocalQuat[i];
+            }
+            const vec3 r = mTrue.rotate(rc);
             const vec3 pos = master.position.xyz + r;
-            const Quaternionf q = mTrue * beamLocalQuat[i];
             b.setTransformation(translationMatrix(pos) * q.toMatrix4x4);
             b.update(0.0);
-            b.velocity = master.velocity + cross(master.angularVelocity, r);
-            b.angularVelocity = master.angularVelocity;
+            b.velocity = master.velocity + cross(master.angularVelocity, r)
+                + cross(omega, r);
+            b.angularVelocity = master.angularVelocity + omega;
         }
+        // Рулевые колёса: пивот шарнира едет вместе с рулевым узлом.
+        if (turning)
+            foreach (wi, j; wheelJoints_)
+                if (j !is null && steerWheel_[wi])
+                    j.pivotLocal(steerPivotLocal_
+                        + steer.rotate(wheelPivot0_[wi] - steerPivotLocal_));
+        lastSteerAngle_ = steerAngle_;
     }
 
     /// Сенсорный колбэк балки: задело колесо (не своё) — провал.
@@ -1088,6 +1226,19 @@ final class BuggyPhysics
         return stallTime_;
     }
 
+    /// Есть ли в этом каркасе рулевая секция (что-то помимо рулевой ноды).
+    bool hasSteering() @property
+    {
+        return hasSteering_;
+    }
+
+    /// Какие балки каркаса поворачиваются сервоприводом (для тестов и
+    /// live-рендера руля).
+    bool[] steeringBeam() @property
+    {
+        return steerBeam_.dup;
+    }
+
     /// Активное окно поверхности (если в этом заезде есть рельеф) — для вьюера.
     TerrainWorld terrainWorld() @property
     {
@@ -1159,7 +1310,19 @@ final class BuggyPhysics
                 // Шарнир владеет миром (`NewtonConstraint: Owner`, `super(world)`),
                 // поэтому удалять его вручную не нужно: `Delete(world)` (свой мир)
                 // снесёт его сам, а чужой мир из пула переживёт заезд.
-                New!WheelAxleJoint(wheel, master, pivotMasterLocal);
+                wheelJoints_ ~= New!WheelAxleJoint(wheel, master, pivotMasterLocal);
+                wheelPivot0_ ~= pivotMasterLocal;
+                // Колесо рулевого узла (не самой рулевой ноды) уезжает вместе
+                // с секцией; пивот такого шарнира двигается в updateBeamPuppets.
+                steerWheel_ ~= (hasSteering_
+                    && a.node != cast(size_t)frame.steerNode
+                    && a.node < steerNodeIn_.length && steerNodeIn_[a.node]);
+            }
+            else
+            {
+                wheelJoints_ ~= null;
+                wheelPivot0_ ~= origin;
+                steerWheel_ ~= false;
             }
 
             wheelBodies[i] = wheel;
@@ -1326,4 +1489,55 @@ unittest
         "стоячая машина копит время застоя");
     assert(runFailure(physics) == "нет продвижения вперёд",
         "застой по курсу — это тоже сход с дистанции");
+}
+
+unittest
+{
+    // Секция руля в физике: рулевая нода (столбец к узлу 0) и балки в обход
+    // кабины поворачиваются сервоприводом. Угол серво — выше (steerServoAngle):
+    // прямо по курсу ноль, отворот вбок — доворот к курсу с лимитом ±45°.
+    Frame f;
+    f.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f)),
+        Node(vec3(0.0f, -1.7f, 0.6f)),
+        Node(vec3(0.0f, 1.0f, 0.6f))];
+    f.beams = [Beam(0, 1, 0.05f), Beam(1, 2, 0.04f),
+        Beam(0, 3, 0.04f)];
+    f.steerNode = 1;
+
+    auto physics = new BuggyPhysics(new Buggy(placedFrame(f)));
+    scope (exit) physics.dispose();
+    const bool[] sb = physics.steeringBeam;
+
+    assert(physics.hasSteering,
+        "носовая балка от рулевой ноды — рулевая секция");
+    assert(sb[0] == false, "столбец к кабине не поворачивается");
+    assert(sb[1] == true, "носовая балка поворачивается сервоприводом");
+    assert(sb[2] == false, "задняя балка кабины рулём не является");
+
+    // Основатель: рулевая нода есть, но к ней ничего не привалено — рулить
+    // нечего, и монолит ведёт себя как раньше.
+    Frame bare;
+    bare.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f)),
+        Node(vec3(0.0f, 1.0f, 0.6f))];
+    bare.beams = [Beam(0, 1, 0.05f), Beam(0, 2, 0.04f)];
+    bare.steerNode = 1;
+    {
+        auto p2 = new BuggyPhysics(new Buggy(placedFrame(bare)));
+        scope (exit) p2.dispose();
+        assert(!p2.hasSteering,
+            "голая рулевая нода без балок рулём не считается");
+        assert(p2.steeringBeam.length == 2
+            && !p2.steeringBeam[0] && !p2.steeringBeam[1],
+            "без секции ни одна балка не поворачивается");
+    }
+
+    // Ручной каркас без рулевой ноды (steerNode == -1): руля нет вовсе.
+    Frame plain;
+    plain.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f))];
+    plain.beams = [Beam(0, 1, 0.05f)];
+    {
+        auto p3 = new BuggyPhysics(new Buggy(placedFrame(plain)));
+        scope (exit) p3.dispose();
+        assert(!p3.hasSteering, "каркас без рулевой ноды не может рулить");
+    }
 }
