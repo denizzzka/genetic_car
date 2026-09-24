@@ -376,6 +376,39 @@ Nullable!Frame isValidFrame(Frame f)
 
     if (!isConnected(f))
         return Nullable!Frame.init;
+
+    // Рулевая секция — связность steerNode через балки в обход кабины (узел 0).
+    // Крепить её к корпусу можно только колонкой; любая другая балка на корпус
+    // зафиксировала бы поворот сервопривода — невалидная петля.
+    if (f.steerNode >= 0)
+    {
+        if (f.steerNode >= f.nodes.length)
+            return Nullable!Frame.init;
+        auto inSection = new bool[f.nodes.length];
+        inSection[f.steerNode] = true;
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (b; f.beams)
+            {
+                if (b.a == 0 || b.b == 0)
+                    continue;
+                if (inSection[b.a] != inSection[b.b])
+                {
+                    inSection[b.a] = true;
+                    inSection[b.b] = true;
+                    changed = true;
+                }
+            }
+        }
+        foreach (b; f.beams)
+        {
+            if (inSection[b.a] != inSection[b.b] && b.a != f.steerNode
+                && b.b != f.steerNode)
+                return Nullable!Frame.init;
+        }
+    }
     return Nullable!Frame(f);
 }
 
@@ -1056,4 +1089,56 @@ unittest
     exactMax.beams = [Beam(0, 1, 0.04f)];
     exactMax.anchors = [Anchor(0, AnchorKind.wheel), Anchor(1, AnchorKind.wheel)];
     assert(!isValidFrame(exactMax).isNull, "балка ровно 3 м — на границе, валидна");
+}
+
+unittest
+{
+    // Правило рулевой секции: крепится к корпусу только колонкой к узлу 0.
+    // Нос валиден, даже замкнутый в петлю сам в себе.
+    Frame nose;
+    nose.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f)),
+        Node(vec3(0.0f, -1.7f, 0.6f)), Node(vec3(0.0f, -1.7f, 1.0f))];
+    nose.beams = [Beam(0, 1, 0.05f), Beam(1, 2, 0.04f), Beam(2, 3, 0.04f),
+        Beam(1, 3, 0.04f)];
+    nose.steerNode = 1;
+    nose.anchors = [Anchor(0, AnchorKind.wheel), Anchor(3, AnchorKind.wheel)];
+    assert(!isValidFrame(nose).isNull, "нос на колонке — валидная секция");
+
+    // Голая нода руля с одной колонкой — нечего вращать, но структурно ок.
+    Frame bare;
+    bare.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f))];
+    bare.beams = [Beam(0, 1, 0.05f)];
+    bare.steerNode = 1;
+    assert(!isValidFrame(bare).isNull, "колонка рулевой ноды без секции валидна");
+
+    // Нос сварен с корпусом вторым швом (балка в узел, чья балка на кабине):
+    // поворот зафиксирован — петля.
+    Frame overPin = nose;
+    overPin.nodes ~= Node(vec3(0.0f, 0.8f, 0.3f));
+    overPin.beams = nose.beams.dup ~ [Beam(0, 4, 0.05f), Beam(1, 4, 0.04f)];
+    assert(isValidFrame(overPin).isNull, "вторая переустановка секции на корпус");
+
+    // Нос обвивает корпус и ложится обратно на кабину — тот же конфликт.
+    Frame backWeld;
+    backWeld.nodes = [Node(origin), Node(vec3(0.0f, -1.0f, 0.6f)),
+        Node(vec3(0.0f, -1.7f, 0.6f)), Node(vec3(0.0f, -1.7f, 1.0f)),
+        Node(vec3(0.0f, -0.9f, 1.0f))];
+    backWeld.beams = [Beam(0, 1, 0.05f), Beam(1, 2, 0.04f),
+        Beam(2, 3, 0.04f), Beam(0, 4, 0.05f), Beam(3, 4, 0.04f)];
+    backWeld.steerNode = 1;
+    assert(isValidFrame(backWeld).isNull, "нос приварен к кабине вторым концом");
+
+    // Колонка на соседнем узле: секция вращается вокруг рулевой ноды, а балка
+    // к кабине держит другой её узел.
+    Frame nonPivot;
+    nonPivot.nodes = [Node(origin), Node(vec3(0.0f, -2.0f, 0.6f)),
+        Node(vec3(0.0f, -1.0f, 0.6f))];
+    nonPivot.beams = [Beam(0, 2, 0.05f), Beam(2, 1, 0.04f)];
+    nonPivot.steerNode = 1;
+    assert(isValidFrame(nonPivot).isNull, "крепление секции не к пивоту");
+
+    // Индекс рулевой ноды за пределами каркаса.
+    Frame badIdx = nose;
+    badIdx.steerNode = 99;
+    assert(isValidFrame(badIdx).isNull, "steerNode вне диапазона узлов");
 }
