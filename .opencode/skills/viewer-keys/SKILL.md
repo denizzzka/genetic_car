@@ -31,9 +31,10 @@ description: Press keyboard keys (G, V, R, D, N) in a running Genetic Car viewer
 cd /home/denizzz/Dev/genetic_car && dub run -- --engine jolt > /tmp/genetic_car.log 2>&1 &
 ```
 
-`dub run` сам выставляет `LD_LIBRARY_PATH` (см. `dub.sdl`). Движок по умолчанию —
-`jolt`; альтернатива — `--engine newton`. Сборка и старт небыстрые (считается
-нулевая популяция), поэтому следующему шагу нужен `--wait`.
+Бинарник находит бандловые библиотеки через RPATH `$ORIGIN` (см. `dub.sdl`),
+поэтому `LD_LIBRARY_PATH` не нужен ни при `dub run`, ни при прямом запуске.
+Движок по умолчанию — `jolt`; альтернатива — `--engine newton`. Сборка и старт
+небыстрые (считается нулевая популяция), поэтому следующему шагу нужен `--wait`.
 
 ## Нажатия
 

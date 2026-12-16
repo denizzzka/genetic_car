@@ -13,9 +13,7 @@ dependency "box3d" version="~>1.2.0"
 // в frame.cockpit; кортеж разрешается из assets на этапе компиляции.
 stringImportPaths "assets"
 
-// Копии libnewton.so, libjoltc.so и libdg*.so (copyFiles из dagon:newton и
-// dagon:jolt) складываются в корень проекта; dlopen по имени ищет их только
-// через LD_LIBRARY_PATH, поэтому dub run обязан выставлять его перед запуском
-// целевой программы.
-// $ROOT_PACKAGE_DIR подставляется dub'ом и равно корневому каталогу пакета.
-runEnvironments "LD_LIBRARY_PATH" "$ROOT_PACKAGE_DIR"
+// Бандловые libSDL2*, libnewton.so, libjoltc.so и libdg*.so лежат рядом с
+// бинарником. RUNPATH $ORIGIN даёт dlopen их без LD_LIBRARY_PATH - и при dub run,
+// и при прямом запуске, и из любого каталога.
+lflags "-Wl,--disable-new-dtags,-rpath,$$ORIGIN"
