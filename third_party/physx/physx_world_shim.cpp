@@ -1,10 +1,10 @@
 // extern "C" слой PhysX 5 GPU для контракта PhysWorld.
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "PxPhysicsAPI.h"
+#include "extensions/PxRevoluteJoint.h"
 #include "cudamanager/PxCudaContext.h"
 
 using namespace physx;
@@ -288,6 +288,57 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
     }
     w->scene->addActor(*actor);
     return actor;
+}
+
+extern "C" void* pxw_joint_hinge(void* bodyAHandle, void* bodyBHandle,
+    const float* point, const float* axis)
+{
+    PxRigidActor* a = static_cast<PxRigidActor*>(bodyAHandle);
+    PxRigidActor* b = static_cast<PxRigidActor*>(bodyBHandle);
+    if (!a || !b)
+        return nullptr;
+    PxVec3 ax(axis[0], axis[1], axis[2]);
+    if (ax.magnitudeSquared() < 1e-12f)
+        return nullptr;
+    ax.normalize();
+    const PxVec3 x(1.0f, 0.0f, 0.0f);
+    const float d = x.dot(ax);
+    PxQuat q;
+    if (d < -0.999f)
+        q = PxQuat(PxPi, PxVec3(0.0f, 1.0f, 0.0f));
+    else
+    {
+        const PxVec3 c = x.cross(ax);
+        q = PxQuat(c.x, c.y, c.z, 1.0f + d);
+        q.normalize();
+    }
+    const PxTransform worldFrame(PxVec3(point[0], point[1], point[2]), q);
+    const PxTransform frameA = a->getGlobalPose().transformInv(worldFrame);
+    const PxTransform frameB = b->getGlobalPose().transformInv(worldFrame);
+    return PxRevoluteJointCreate(*gPhysics, a, frameA, b, frameB);
+}
+
+extern "C" void pxw_joint_set_drive(void* handle, float velocity, float forceLimit)
+{
+    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    if (!joint)
+        return;
+    joint->setDriveVelocity(velocity);
+    joint->setDriveForceLimit(forceLimit);
+    joint->setRevoluteJointFlags(PxRevoluteJointFlag::eDRIVE_ENABLED);
+}
+
+extern "C" float pxw_joint_angle(void* handle)
+{
+    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    return joint ? joint->getAngle() : 0.0f;
+}
+
+extern "C" void pxw_joint_destroy(void* handle)
+{
+    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    if (joint)
+        joint->release();
 }
 
 extern "C" void pxw_body_destroy(void* handle)

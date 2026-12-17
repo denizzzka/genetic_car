@@ -33,6 +33,10 @@ extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
 extern(C) alias BodySetupFn = void function(void*, float, const(float)*, float,
     float, float, float, float, int);
+extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*, const(float)*);
+extern(C) alias JointDriveFn = void function(void*, float, float);
+extern(C) alias JointAngleFn = float function(void*);
+extern(C) alias JointDestroyFn = void function(void*);
 extern(C) alias InteractionFn = void function(int, int, int);
 extern(C) alias ErrorFn = const(char)* function();
 
@@ -58,6 +62,10 @@ private struct PhysXLib
     BodyVectorFn bodyTorque;
     BodySetupFn bodySetup;
     InteractionFn setInteraction;
+    JointCreateFn jointCreate;
+    JointDriveFn jointDrive;
+    JointAngleFn jointAngle;
+    JointDestroyFn jointDestroy;
     ErrorFn lastError;
 
     static PhysXLib* instance()
@@ -84,6 +92,10 @@ private struct PhysXLib
         lib_.bodyTorque = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_torque");
         lib_.bodySetup = cast(BodySetupFn) sym(lib_.handle, "pxw_body_setup");
         lib_.setInteraction = cast(InteractionFn) sym(lib_.handle, "pxw_set_interaction");
+        lib_.jointCreate = cast(JointCreateFn) sym(lib_.handle, "pxw_joint_hinge");
+        lib_.jointDrive = cast(JointDriveFn) sym(lib_.handle, "pxw_joint_set_drive");
+        lib_.jointAngle = cast(JointAngleFn) sym(lib_.handle, "pxw_joint_angle");
+        lib_.jointDestroy = cast(JointDestroyFn) sym(lib_.handle, "pxw_joint_destroy");
         lib_.lastError = cast(ErrorFn) sym(lib_.handle, "pxw_last_error");
         if (lib_.worldCreate is null || lib_.worldStep is null
             || lib_.bodyCreate is null || lib_.bodyState is null)
@@ -307,22 +319,25 @@ private class PhysXJoint: PhysSteerJoint
 {
     PhysBody bodyA_;
     PhysBody bodyB_;
-    vec3 pivotA_;
-    vec3 pivotB_;
-    vec3 axis_;
+    void* handle_;
     float limit_;
     float target_;
 
-    this(PhysBody a, PhysBody b, const vec3 pa, const vec3 pb,
-        const vec3 axis, float limit)
+    this(PhysXWorld world, PhysBody a, PhysBody b, const vec3 pointCar,
+        const vec3 axisCar, float limit)
     {
         bodyA_ = a;
         bodyB_ = b;
-        pivotA_ = pa;
-        pivotB_ = pb;
-        axis_ = axis;
         limit_ = limit;
         target_ = 0.0f;
+
+        const vec3 ep = world.toEnginePos(pointCar);
+        const vec3 ea = world.toEngineDir(axisCar);
+        float[3] fp = [ep.x, ep.y, ep.z];
+        float[3] fa = [ea.x, ea.y, ea.z];
+        handle_ = PhysXLib.instance().jointCreate(
+            (cast(PhysXBody)a).handle, (cast(PhysXBody)b).handle,
+            fp.ptr, fa.ptr);
     }
 
     override PhysBody bodyA() @property { return bodyA_; }
@@ -330,9 +345,20 @@ private class PhysXJoint: PhysSteerJoint
     override void targetYaw(float yaw) @property
     {
         target_ = clamp(yaw, -limit_, limit_);
+        PhysXLib.instance().jointDrive(handle_, target_ * 4.0f, 60.0f);
     }
     override float targetYaw() @property const { return target_; }
-    override float yawNow() @property const { return target_; }
+    override float yawNow() @property const
+    {
+        return PhysXLib.instance().jointAngle(cast(void*)handle_);
+    }
+
+    private void dispose()
+    {
+        if (handle_ !is null)
+            PhysXLib.instance().jointDestroy(handle_);
+        handle_ = null;
+    }
 }
 
 final class PhysXWorld: PhysWorld
@@ -366,8 +392,6 @@ final class PhysXWorld: PhysWorld
     override void step(double dt)
     {
         auto lib = PhysXLib.instance();
-        foreach (joint; joints_)
-            applyJoint(joint);
         lib.worldStep(handle_, cast(float)dt);
         foreach (body; bodies_)
             body.pull();
@@ -381,27 +405,6 @@ final class PhysXWorld: PhysWorld
             if (a !is null && b !is null)
                 log_.add(*a, *b);
         }
-    }
-
-    private void applyJoint(PhysXJoint joint)
-    {
-        auto master = cast(PhysXBody)joint.bodyA_;
-        auto wheel = cast(PhysXBody)joint.bodyB_;
-        if (master is null || wheel is null)
-            return;
-        const vec3 masterPos = master.pos_ + master.rot_.rotate(joint.pivotA_);
-        const vec3 wheelPos = wheel.pos_ + wheel.rot_.rotate(joint.pivotB_);
-        const vec3 delta = masterPos - wheelPos;
-        if (delta.length > 1e-5f)
-        {
-            // Резкий телепорт Position ломает солвер: подтягиваем скоростью.
-            Vector3f v = wheel.vel_ + delta * 10.0f;
-            if (v.length > 5.0f)
-                v = v / v.length * 5.0f;
-            wheel.velocity(v);
-        }
-        if (joint.target_ != 0.0f)
-            wheel.addTorque(joint.axis_ * joint.target_ * 0.1f);
     }
 
     override double updateRate() @property { return 60.0; }
@@ -541,8 +544,10 @@ final class PhysXWorld: PhysWorld
     override PhysAxleJoint newAxleJoint(PhysBody wheel, PhysBody master,
         const vec3 pivotMaster)
     {
-        auto j = new PhysXJoint(master, wheel, pivotMaster, vec3(0, 0, 0),
-            vec3(0, 1, 0), 0.0f);
+        const vec3 pointCar = master.worldPosition
+            + master.worldRotation.rotate(pivotMaster);
+        const vec3 axleCar = wheel.worldRotation.rotate(vec3(0.0f, 1.0f, 0.0f));
+        auto j = new PhysXJoint(this, master, wheel, pointCar, axleCar, 0.0f);
         joints_ ~= j;
         return j;
     }
@@ -551,8 +556,9 @@ final class PhysXWorld: PhysWorld
         const vec3 pivotSteer, const vec3 pivotMaster, const vec3 armUp,
         float limit)
     {
-        auto j = new PhysXJoint(master, steer, pivotMaster, pivotSteer,
-            armUp, limit);
+        const vec3 pointCar = master.worldPosition
+            + master.worldRotation.rotate(pivotMaster);
+        auto j = new PhysXJoint(this, master, steer, pointCar, armUp, limit);
         joints_ ~= j;
         return j;
     }
@@ -619,6 +625,8 @@ final class PhysXWorld: PhysWorld
             if (body.handle !is null)
                 PhysXLib.instance().bodyDestroy(body.handle);
         bodies_ = null;
+        foreach (joint; joints_)
+            joint.dispose();
         joints_ = null;
         byHandle_ = null;
         log_.clear();
