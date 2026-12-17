@@ -1,6 +1,6 @@
 ---
 name: Viewer Keys
-description: Press keyboard keys (G, V, R, D, N) in a running Genetic Car viewer window over X11 to reproduce bugs that appear only after key presses
+description: Press keyboard keys (G, V, R, D, N, H) in a running Genetic Car viewer window over X11 to reproduce bugs that appear only after key presses
 ---
 
 # Viewer Keys
@@ -105,12 +105,13 @@ pkill -f genetic_car
 | R | новое 0-е поколение (вне фоновой эволюции) | `source/viewer/viewer.d` |
 | D | дебаг-скелет эфемерных балок | `source/viewer/viewer.d` |
 | N | следующая особь в живом заезде | `source/viewer/viewer.d` |
+| H | показать/скрыть подсказку с клавишами (видна при старте) | `source/viewer/viewer.d` |
 
 ## Тонкости
 
 - G, V, D, R — тоглы: лишнее нажатие инвертирует состояние. Нажимай один раз и
   сверяйся с логом.
-- N срабатывает по фронту (одно нажатие — одно переключение), повтор при
+- N и H срабатывают по фронту (одно нажатие — одно переключение), повтор при
   удержании игнорируется.
 - R работает только пока фоновая эволюция не запущена.
 - Клавиши именуются физически: регистр не важен, раскладка не влияет (SDL

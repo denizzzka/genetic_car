@@ -26,6 +26,7 @@ import viewer.startaxes : buildStartAxes;
 import viewer.routevisualizer;
 import viewer.terrainvisualizer;
 import viewer.meshes;
+import viewer.help : HelpOverlay;
 
 class BuggyScene: Scene
 {
@@ -114,6 +115,9 @@ class BuggyScene: Scene
 
     /// Тонкий радиус дебажных цилиндров эфемерных балок, м.
     enum float ephVisRadius = 0.01f;
+
+    private HelpOverlay help;
+    private bool hWasHandled_;
 
     /// Следы колёс живого заезда: пятно на земле, когда колесо на ней стоит и
     /// прошло с прошлого пятна trackStep. Пул по кругу — за длинный заезд
@@ -285,6 +289,8 @@ class BuggyScene: Scene
 
         buildStartAxes(this, sharedTerrain());
 
+        help = new HelpOverlay(this);
+
         resetPopulation();
         buildGallery();
         logGeneration();
@@ -371,6 +377,15 @@ class BuggyScene: Scene
             else if (livePhysics !is null)
                 freeview.setTargetSmooth(-carToScenePos(livePhysics.worldFocus));
         }
+
+        const bool hHeld = eventManager.keyPressed[KEY_H];
+        if (hHeld && !hWasHandled_)
+        {
+            hWasHandled_ = true;
+            help.toggle();
+        }
+        if (!hHeld)
+            hWasHandled_ = false;
 
         // R — всегда вручную: новое 0-е поколение. Вне фоновой эволюции.
         if (jobThread is null && eventManager.keyDown[KEY_R])
