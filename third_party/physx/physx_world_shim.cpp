@@ -203,17 +203,22 @@ extern "C" void* pxw_shape_box(float hx, float hy, float hz)
     return s;
 }
 
-extern "C" void* pxw_shape_cylinder(float radius, float height)
+// У PhysX нет примитива-цилиндра: делаем составной из брусьев, как Jolt
+// делает tubeSegment. Сигнатура три числа - (radius1, radius2, height).
+extern "C" void* pxw_shape_cylinder(float radius1, float radius2, float height)
 {
     Shape* s = new Shape();
-    const float t = radius * 0.5f;
-    for (int i = 0; i < 8; ++i)
+    const float radius = 0.5f * (radius1 + radius2);
+    const float half = radius * 0.5f;
+    const float tangent = half * tanf(PxPi / 16.0f) * 1.2f;
+    for (int i = 0; i < 16; ++i)
     {
-        const float angle = i * 2.0f * PxPi / 8.0f;
-        const PxTransform pose(PxVec3(t * 0.5f * cosf(angle), 0.0f,
-            t * 0.5f * sinf(angle)));
+        const float angle = i * 2.0f * PxPi / 16.0f;
+        const PxTransform pose(
+            PxVec3(half * cosf(angle), 0.0f, half * sinf(angle)),
+            PxQuat(angle, PxVec3(0.0f, 1.0f, 0.0f)));
         PxShape* part = gPhysics->createShape(
-            PxBoxGeometry(t, height * 0.5f, t),
+            PxBoxGeometry(half, height * 0.5f, tangent),
             *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
         part->setLocalPose(pose);
         s->shapes.push_back(part);
@@ -221,16 +226,21 @@ extern "C" void* pxw_shape_cylinder(float radius, float height)
     return s;
 }
 
-extern "C" void* pxw_shape_tube(float radius, float height)
+// Точная геометрия Jolt tubeSegment: 16 брусьев, наружный радиус = outer.
+extern "C" void* pxw_shape_tube(float outerRadius, float innerRadius, float height)
 {
     Shape* s = new Shape();
-    const float rm = radius * 0.85f;
-    const float t = radius * 0.3f;
-    for (int i = 0; i < 12; ++i)
+    const float rm = 0.5f * (outerRadius + innerRadius);
+    const float hr = 0.5f * (outerRadius - innerRadius);
+    const float ht = rm * tanf(PxPi / 16.0f) * 1.2f;
+    for (int i = 0; i < 16; ++i)
     {
-        const float angle = i * 2.0f * PxPi / 12.0f;
-        const PxTransform pose(PxVec3(rm * cosf(angle), 0.0f, rm * sinf(angle)));
-        PxShape* part = gPhysics->createShape(PxBoxGeometry(t, height * 0.5f, t),
+        const float angle = i * 2.0f * PxPi / 16.0f;
+        const PxTransform pose(
+            PxVec3(rm * cosf(angle), 0.0f, rm * sinf(angle)),
+            PxQuat(angle, PxVec3(0.0f, 1.0f, 0.0f)));
+        PxShape* part = gPhysics->createShape(
+            PxBoxGeometry(hr, height * 0.5f, ht),
             *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
         part->setLocalPose(pose);
         s->shapes.push_back(part);
