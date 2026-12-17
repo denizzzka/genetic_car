@@ -429,6 +429,25 @@ extern "C" void pxw_body_set_state(void* handle, const float* pos,
     }
 }
 
+extern "C" void pxw_body_set_collidable(void* handle, int on)
+{
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (!actor)
+        return;
+    const PxU32 n = actor->getNbShapes();
+    PxShape* shapes[64];
+    if (n == 0 || n > 64)
+        return;
+    actor->getShapes(shapes, n);
+    for (PxU32 i = 0; i < n; ++i)
+    {
+        const PxFilterData data = shapes[i]->getSimulationFilterData();
+        if (data.word0 == 3 || data.word0 == 5)
+            continue;
+        shapes[i]->setFlag(PxShapeFlag::eSIMULATION_SHAPE, on != 0);
+    }
+}
+
 extern "C" void pxw_body_force(void* handle, float x, float y, float z)
 {
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);

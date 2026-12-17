@@ -32,6 +32,7 @@ extern(C) alias BodyStateFn = void function(void*, float*, float*, float*, float
 extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float)*,
     const(float)*, const(float)*);
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
+extern(C) alias BodyCollidableFn = void function(void*, int);
 extern(C) alias BodySetupFn = void function(void*, void*, float, const(float)*,
     float, float, float, float, float, float);
 extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*,
@@ -65,6 +66,7 @@ private struct PhysXLib
     BodySetStateFn bodySetState;
     BodyVectorFn bodyForce;
     BodyVectorFn bodyTorque;
+    BodyCollidableFn bodyCollidable;
     BodySetupFn bodySetup;
     InteractionFn setInteraction;
     JointCreateFn jointCreate;
@@ -98,6 +100,8 @@ private struct PhysXLib
         lib_.bodySetState = cast(BodySetStateFn) sym(lib_.handle, "pxw_body_set_state");
         lib_.bodyForce = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_force");
         lib_.bodyTorque = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_torque");
+        lib_.bodyCollidable = cast(BodyCollidableFn) sym(lib_.handle,
+            "pxw_body_set_collidable");
         lib_.bodySetup = cast(BodySetupFn) sym(lib_.handle, "pxw_body_setup");
         lib_.setInteraction = cast(InteractionFn) sym(lib_.handle, "pxw_set_interaction");
         lib_.jointCreate = cast(JointCreateFn) sym(lib_.handle, "pxw_joint_hinge");
@@ -272,7 +276,10 @@ private final class PhysXBody: PhysBody
         angularDamping_ = damping.x;
         pushSetup();
     }
-    override void collidable(bool on) @property {}
+    override void collidable(bool on) @property
+    {
+        PhysXLib.instance().bodyCollidable(handle, on ? 1 : 0);
+    }
 
     override void addForce(Vector3f f)
     {
