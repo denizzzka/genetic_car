@@ -1296,6 +1296,8 @@ version (unittest)
         const vec3 comTotal = (sumM + comCabin * cockpitMass) / totalMassC;
         masterLocal_ = comTotal;
 
+        // Кандидат на слияние с кабиной: она уже несёт позу и скорость рамы,
+        // поэтому отдельное тело уйдёт, когда шарниры переедут на кабину.
         master = world.createBody(BodyRole.master, BodyMotion.dynamicBody,
             world.boxShape(Vector3f(0.05f, 0.05f, 0.05f)), 0.0f);
         master.collidable = false; // коллизии считают балки и колёса
