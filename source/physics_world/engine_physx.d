@@ -284,13 +284,15 @@ private final class PhysXBody: PhysBody
     override void addForce(Vector3f f)
     {
         const Vector3f e = world_.toEngineDir(f);
-        PhysXLib.instance().bodyForce(handle, e.x, e.y, e.z);
+        synchronized (pxLock_)
+            PhysXLib.instance().bodyForce(handle, e.x, e.y, e.z);
     }
 
     override void addTorque(Vector3f t)
     {
         const Vector3f e = world_.toEngineDir(t);
-        PhysXLib.instance().bodyTorque(handle, e.x, e.y, e.z);
+        synchronized (pxLock_)
+            PhysXLib.instance().bodyTorque(handle, e.x, e.y, e.z);
     }
 
     override void syncPose() { push(); }
@@ -305,7 +307,8 @@ private final class PhysXBody: PhysBody
         float[4] fq = [r.x, r.y, r.z, r.w];
         float[3] fv = [v.x, v.y, v.z];
         float[3] fw = [w.x, w.y, w.z];
-        PhysXLib.instance().bodySetState(handle, fp.ptr, fq.ptr, fv.ptr, fw.ptr);
+        synchronized (pxLock_)
+            PhysXLib.instance().bodySetState(handle, fp.ptr, fq.ptr, fv.ptr, fw.ptr);
     }
 
     private void pull()
@@ -325,8 +328,9 @@ private final class PhysXBody: PhysBody
         // значения лишь фиксируются повторно через C-слой.
         float[3] inertia = [inertia_.x, inertia_.y, inertia_.z];
         const Vector3f e = world_.toEngineDir(comOffset_);
-        PhysXLib.instance().bodySetup(world_.handle_, handle, mass_, inertia.ptr,
-            linearDamping_, angularDamping_, e.x, e.y, e.z, gravity_);
+        synchronized (pxLock_)
+            PhysXLib.instance().bodySetup(world_.handle_, handle, mass_, inertia.ptr,
+                linearDamping_, angularDamping_, e.x, e.y, e.z, gravity_);
     }
 }
 
