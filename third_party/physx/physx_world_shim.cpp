@@ -291,27 +291,25 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
 }
 
 extern "C" void* pxw_joint_hinge(void* bodyAHandle, void* bodyBHandle,
-    const float* point, const float* axis)
+    const float* point, const float* axis, const float* reference)
 {
     PxRigidActor* a = static_cast<PxRigidActor*>(bodyAHandle);
     PxRigidActor* b = static_cast<PxRigidActor*>(bodyBHandle);
     if (!a || !b)
         return nullptr;
-    PxVec3 ax(axis[0], axis[1], axis[2]);
-    if (ax.magnitudeSquared() < 1e-12f)
+    PxVec3 x(axis[0], axis[1], axis[2]);
+    if (x.magnitudeSquared() < 1e-12f)
         return nullptr;
-    ax.normalize();
-    const PxVec3 x(1.0f, 0.0f, 0.0f);
-    const float d = x.dot(ax);
-    PxQuat q;
-    if (d < -0.999f)
-        q = PxQuat(PxPi, PxVec3(0.0f, 1.0f, 0.0f));
-    else
-    {
-        const PxVec3 c = x.cross(ax);
-        q = PxQuat(c.x, c.y, c.z, 1.0f + d);
-        q.normalize();
-    }
+    x.normalize();
+    // Ось X frame-а - шарнир, ось Y - проекция курса: так нуль угла
+    // совпадает с направлением рамы, как в Jolt.
+    PxVec3 y(reference[0], reference[1], reference[2]);
+    y -= x * x.dot(y);
+    if (y.magnitudeSquared() < 1e-12f)
+        y = x.cross(PxVec3(0.0f, 1.0f, 0.0f));
+    y.normalize();
+    const PxVec3 z = x.cross(y);
+    const PxQuat q(PxMat33(x, y, z));
     const PxTransform worldFrame(PxVec3(point[0], point[1], point[2]), q);
     const PxTransform frameA = a->getGlobalPose().transformInv(worldFrame);
     const PxTransform frameB = b->getGlobalPose().transformInv(worldFrame);
@@ -326,6 +324,15 @@ extern "C" void pxw_joint_set_drive(void* handle, float velocity, float forceLim
     joint->setDriveVelocity(velocity);
     joint->setDriveForceLimit(forceLimit);
     joint->setRevoluteJointFlags(PxRevoluteJointFlag::eDRIVE_ENABLED);
+}
+
+extern "C" void pxw_joint_set_limit(void* handle, float limit)
+{
+    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    if (!joint)
+        return;
+    joint->setLimit(PxJointAngularLimitPair(-limit, limit));
+    joint->setRevoluteJointFlag(PxRevoluteJointFlag::eLIMIT_ENABLED, true);
 }
 
 extern "C" float pxw_joint_angle(void* handle)

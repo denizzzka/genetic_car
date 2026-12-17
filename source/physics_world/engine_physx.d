@@ -33,8 +33,10 @@ extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
 extern(C) alias BodySetupFn = void function(void*, float, const(float)*, float,
     float, float, float, float, int);
-extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*, const(float)*);
+extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*,
+    const(float)*, const(float)*);
 extern(C) alias JointDriveFn = void function(void*, float, float);
+extern(C) alias JointLimitFn = void function(void*, float);
 extern(C) alias JointAngleFn = float function(void*);
 extern(C) alias JointDestroyFn = void function(void*);
 extern(C) alias InteractionFn = void function(int, int, int);
@@ -64,6 +66,7 @@ private struct PhysXLib
     InteractionFn setInteraction;
     JointCreateFn jointCreate;
     JointDriveFn jointDrive;
+    JointLimitFn jointLimit;
     JointAngleFn jointAngle;
     JointDestroyFn jointDestroy;
     ErrorFn lastError;
@@ -94,6 +97,7 @@ private struct PhysXLib
         lib_.setInteraction = cast(InteractionFn) sym(lib_.handle, "pxw_set_interaction");
         lib_.jointCreate = cast(JointCreateFn) sym(lib_.handle, "pxw_joint_hinge");
         lib_.jointDrive = cast(JointDriveFn) sym(lib_.handle, "pxw_joint_set_drive");
+        lib_.jointLimit = cast(JointLimitFn) sym(lib_.handle, "pxw_joint_set_limit");
         lib_.jointAngle = cast(JointAngleFn) sym(lib_.handle, "pxw_joint_angle");
         lib_.jointDestroy = cast(JointDestroyFn) sym(lib_.handle, "pxw_joint_destroy");
         lib_.lastError = cast(ErrorFn) sym(lib_.handle, "pxw_last_error");
@@ -324,7 +328,7 @@ private class PhysXJoint: PhysSteerJoint
     float target_;
 
     this(PhysXWorld world, PhysBody a, PhysBody b, const vec3 pointCar,
-        const vec3 axisCar, float limit)
+        const vec3 axisCar, const vec3 refCar, float limit)
     {
         bodyA_ = a;
         bodyB_ = b;
@@ -333,11 +337,15 @@ private class PhysXJoint: PhysSteerJoint
 
         const vec3 ep = world.toEnginePos(pointCar);
         const vec3 ea = world.toEngineDir(axisCar);
+        const vec3 er = world.toEngineDir(refCar);
         float[3] fp = [ep.x, ep.y, ep.z];
         float[3] fa = [ea.x, ea.y, ea.z];
+        float[3] fr = [er.x, er.y, er.z];
         handle_ = PhysXLib.instance().jointCreate(
             (cast(PhysXBody)a).handle, (cast(PhysXBody)b).handle,
-            fp.ptr, fa.ptr);
+            fp.ptr, fa.ptr, fr.ptr);
+        if (limit > 0.0f)
+            PhysXLib.instance().jointLimit(handle_, limit);
     }
 
     override PhysBody bodyA() @property { return bodyA_; }
@@ -345,12 +353,13 @@ private class PhysXJoint: PhysSteerJoint
     override void targetYaw(float yaw) @property
     {
         target_ = clamp(yaw, -limit_, limit_);
-        PhysXLib.instance().jointDrive(handle_, target_ * 4.0f, 60.0f);
+        const float error = target_ - yawNow();
+        PhysXLib.instance().jointDrive(handle_, -error * 5.0f, 60.0f);
     }
     override float targetYaw() @property const { return target_; }
     override float yawNow() @property const
     {
-        return PhysXLib.instance().jointAngle(cast(void*)handle_);
+        return -PhysXLib.instance().jointAngle(cast(void*)handle_);
     }
 
     private void dispose()
@@ -547,7 +556,9 @@ final class PhysXWorld: PhysWorld
         const vec3 pointCar = master.worldPosition
             + master.worldRotation.rotate(pivotMaster);
         const vec3 axleCar = wheel.worldRotation.rotate(vec3(0.0f, 1.0f, 0.0f));
-        auto j = new PhysXJoint(this, master, wheel, pointCar, axleCar, 0.0f);
+        const vec3 upCar = master.worldRotation.rotate(vec3(0.0f, 0.0f, 1.0f));
+        auto j = new PhysXJoint(this, master, wheel, pointCar, axleCar,
+            upCar, 0.0f);
         joints_ ~= j;
         return j;
     }
@@ -558,7 +569,11 @@ final class PhysXWorld: PhysWorld
     {
         const vec3 pointCar = master.worldPosition
             + master.worldRotation.rotate(pivotMaster);
-        auto j = new PhysXJoint(this, master, steer, pointCar, armUp, limit);
+        // Как в Jolt: ось шарнира - armUp в осях рулевого тела, а не рамы.
+        const vec3 axisCar = steer.worldRotation.rotate(armUp);
+        const vec3 frontCar = master.worldRotation.rotate(vec3(0.0f, -1.0f, 0.0f));
+        auto j = new PhysXJoint(this, master, steer, pointCar, axisCar,
+            frontCar, limit);
         joints_ ~= j;
         return j;
     }
