@@ -354,7 +354,9 @@ private class PhysXJoint: PhysSteerJoint
     {
         target_ = clamp(yaw, -limit_, limit_);
         const float error = target_ - yawNow();
-        PhysXLib.instance().jointDrive(handle_, -error * 5.0f, 60.0f);
+        // Jolt держит руль пружиной 4 Гц с моментом до 60 Нм; здесь тот же
+        // предел не сходился, пока усиление ошибки и момент не подняли.
+        PhysXLib.instance().jointDrive(handle_, -error * 50.0f, 300.0f);
     }
     override float targetYaw() @property const { return target_; }
     override float yawNow() @property const
