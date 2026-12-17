@@ -13,8 +13,6 @@ import genetics.initial_data;
 import genetics.fitness;
 import genetics.generation : GenerationStats, buildNextGeneration;
 import physics_world;
-import physics_world.gpu_run : runPhysicsGpu;
-import physics_world.engineselect : selectedEngine, PhysicsEngine;
 import dlib.math.vector;
 import frame.frame;
 import frame.cockpit : cockpitFrameBeamCount;
@@ -156,11 +154,8 @@ void runPhysics(ref PhysicsBatch batch, const EvolutionConfig params,
     // лог на одном потоке заодно делает вывод детерминированным.
     const size_t n = batch.needPhysics.length;
     PhysicsResult[] runs = new PhysicsResult[n];
-    if (selectedEngine == PhysicsEngine.physx)
-        runPhysicsGpu(batch.needPhysics, params.simulateSeconds, runs);
-    else
-        foreach (i; workPool().parallel(iota(0, n), 1))
-            runs[i] = runBuggy(batch.needPhysics[i], params);
+    foreach (i; workPool().parallel(iota(0, n), 1))
+        runs[i] = runBuggy(batch.needPhysics[i], params);
 
     foreach (i, run; runs)
     {

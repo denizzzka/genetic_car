@@ -19,6 +19,7 @@ import physics_world.engine;
 import physics_world.engine_box3d;
 import physics_world.engine_jolt;
 import physics_world.engine_newton;
+import physics_world.engine_physx;
 
 /// Выбранный движок. Читается после `selectEngine`; до него — `jolt`: Jolt
 /// выбран движком по умолчанию.
@@ -96,9 +97,8 @@ string[] selectEngine(string[] args)
 }
 
 /**
- * Движок по умолчанию для режимов, которым он подходит лучше общего: headless
- * использует PhysX GPU батчем и идёт заметно быстрее CPU-движков. Явный
- * `--engine` всегда главнее.
+ * Движок по умолчанию - jolt; headless переключается на Newton. PhysX 5 GPU
+ * доступен явным `--engine physx`, но его контракт PhysWorld ещё не готов.
  */
 void defaultEngine(PhysicsEngine e)
 {
@@ -124,8 +124,14 @@ PhysWorld createPhysWorld()
         case PhysicsEngine.box3d:
             return physics_world.engine_box3d.createPhysWorld();
         case PhysicsEngine.physx:
-            throw new Exception(
-                "PhysX GPU работает батчем: createPhysWorld не поддерживается");
+            try
+                return new PhysXWorld();
+            catch (Exception e)
+            {
+                import std.stdio : writefln;
+                writefln("physx GPU недоступен (%s), откат на jolt", e.msg);
+                return new JoltPhysWorld();
+            }
     }
 }
 

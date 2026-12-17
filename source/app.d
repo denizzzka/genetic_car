@@ -3,7 +3,6 @@ module app;
 import dagon;
 import viewer;
 import physics_world;
-import physics_world.engineselect : selectedEngine, PhysicsEngine;
 
 import genetics;
 import std.algorithm: canFind;
@@ -88,8 +87,6 @@ private void runHeadless(const HeadlessOptions opt)
     writefln("headless: engine %s, %d поколений, зерно %d, окно заезда %.1fs%s",
         selectedEngineName, opt.generations, opt.seed, opt.simulateSeconds,
         opt.logPhysics ? ", лог по особям" : "");
-    if (selectedEngine == PhysicsEngine.physx)
-        writefln("physx GPU: прототип батча, фитнес не сравним с CPU-движками");
 
     auto cur = evaluatePopulation(seedPopulation(EvolutionConfig.populationSize), cfg);
     auto rnd = Random(cast(uint) opt.seed);
@@ -301,7 +298,7 @@ void main(string[] args)
         return;
     }
     if (args.canFind("-headless") || args.canFind("--headless"))
-        defaultEngine(PhysicsEngine.physx);
+        defaultEngine(PhysicsEngine.newton);
     if (args.canFind("-viab"))
     {
         import genetics.chromosome : Chromosome, mutated;

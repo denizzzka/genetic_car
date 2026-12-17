@@ -1,0 +1,327 @@
+// extern "C" слой PhysX 5 GPU для контракта PhysWorld.
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+#include "PxPhysicsAPI.h"
+#include "cudamanager/PxCudaContext.h"
+
+using namespace physx;
+
+namespace {
+
+PxFoundation* gFoundation = nullptr;
+PxPhysics* gPhysics = nullptr;
+PxDefaultCpuDispatcher* gDispatcher = nullptr;
+PxCudaContextManager* gCudaManager = nullptr;
+PxDefaultAllocator gAllocator;
+PxDefaultErrorCallback gErrorCallback;
+const char* gError = "";
+bool gInitFailed = false;
+
+enum { roles = 5, maxContacts = 2048 };
+int gInteractions[roles][roles];
+
+struct Shape
+{
+    std::vector<PxShape*> shapes;
+};
+
+struct World
+{
+    PxScene* scene;
+    PxMaterial* material;
+    std::vector<PxRigidActor*> contacts;
+};
+
+struct ContactListener: PxSimulationEventCallback
+{
+    World* world;
+
+    void onConstraintBreak(PxConstraintInfo*, PxU32) override {}
+    void onWake(PxActor**, PxU32) override {}
+    void onSleep(PxActor**, PxU32) override {}
+    void onTrigger(PxTriggerPair*, PxU32) override {}
+    void onAdvance(const PxRigidBody* const*, const PxTransform*, PxU32) override {}
+
+    void onContact(const PxContactPairHeader& header, const PxContactPair* pairs,
+        PxU32 count) override
+    {
+        if (!world)
+            return;
+        for (PxU32 i = 0; i < count; ++i)
+            if (pairs[i].events & PxPairFlag::eNOTIFY_TOUCH_FOUND)
+                world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[0]));
+                world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[1]));
+    }
+};
+
+bool ensureInit()
+{
+    if (gPhysics)
+        return true;
+    if (gInitFailed)
+        return false;
+    gFoundation = PxCreateFoundation(PX_PHYSICS_VERSION, gAllocator, gErrorCallback);
+    gPhysics = gFoundation
+        ? PxCreatePhysics(PX_PHYSICS_VERSION, *gFoundation, PxTolerancesScale())
+        : nullptr;
+    PxCudaContextManagerDesc desc;
+    gCudaManager = gPhysics ? PxCreateCudaContextManager(*gFoundation, desc) : nullptr;
+    if (!gPhysics || !gCudaManager || !gCudaManager->contextIsValid())
+    {
+        gError = "PhysX GPU init failed";
+        gInitFailed = true;
+        return false;
+    }
+    gDispatcher = PxDefaultCpuDispatcherCreate(1);
+    for (int i = 0; i < roles; ++i)
+        for (int j = 0; j < roles; ++j)
+            gInteractions[i][j] = 1;
+    gInteractions[3][3] = 0; // beam-beam не сталкивается
+    gInteractions[3][2] = 0; // beam-wheel не сталкивается
+    gInteractions[2][3] = 0;
+    return true;
+}
+
+PxFilterFlags filterShader(PxFilterObjectAttributes, PxFilterData data0,
+    PxFilterObjectAttributes, PxFilterData data1, PxPairFlags& pairFlags,
+    const void*, PxU32)
+{
+    const int a = static_cast<int>(data0.word0);
+    const int b = static_cast<int>(data1.word0);
+    if (a < 0 || a >= roles || b < 0 || b >= roles)
+        return PxFilterFlags();
+    const int rule = gInteractions[a][b];
+    if (rule == 0)
+        return PxFilterFlags(PxFilterFlag::eKILL);
+    if (rule == 2)
+        pairFlags |= PxPairFlag::eNOTIFY_TOUCH_FOUND;
+    return PxFilterFlags();
+}
+
+void fail(const char* message)
+{
+    gError = message;
+}
+
+} // namespace
+
+extern "C" const char* pxw_last_error()
+{
+    return gError;
+}
+
+extern "C" void pxw_set_interaction(int a, int b, int mode)
+{
+    if (a >= 0 && a < roles && b >= 0 && b < roles)
+    {
+        gInteractions[a][b] = mode;
+        gInteractions[b][a] = mode;
+    }
+}
+
+extern "C" void* pxw_world_create(float gravity)
+{
+    gError = "";
+    if (!ensureInit())
+        return nullptr;
+    PxSceneDesc desc(gPhysics->getTolerancesScale());
+    desc.gravity = PxVec3(0.0f, gravity, 0.0f);
+    desc.cpuDispatcher = gDispatcher;
+    desc.filterShader = filterShader;
+    desc.cudaContextManager = gCudaManager;
+    desc.flags |= PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    desc.flags |= PxSceneFlag::eDISABLE_SLEEPING;
+    desc.broadPhaseType = PxBroadPhaseType::eGPU;
+    PxScene* scene = gPhysics->createScene(desc);
+    if (!scene)
+    {
+        fail("createScene failed");
+        return nullptr;
+    }
+    World* w = new World();
+    w->scene = scene;
+    w->material = gPhysics->createMaterial(0.6f, 0.5f, 0.1f);
+    scene->setSimulationEventCallback(new ContactListener());
+    static_cast<ContactListener*>(scene->getSimulationEventCallback())->world = w;
+    PxRigidStatic* ground = PxCreatePlane(*gPhysics,
+        PxPlane(0.0f, 1.0f, 0.0f, 0.0f), *w->material);
+    scene->addActor(*ground);
+    return w;
+}
+
+extern "C" void pxw_world_step(void* handle, float dt)
+{
+    World* w = static_cast<World*>(handle);
+    if (!w)
+        return;
+    w->contacts.clear();
+    w->scene->simulate(dt);
+    w->scene->fetchResults(true);
+}
+
+extern "C" unsigned pxw_world_contacts(void* handle, void** out, unsigned max)
+{
+    World* w = static_cast<World*>(handle);
+    if (!w)
+        return 0;
+    const unsigned n = static_cast<unsigned>(
+        w->contacts.size() < max ? w->contacts.size() : max);
+    for (unsigned i = 0; i < n; ++i)
+        out[i] = w->contacts[i];
+    return n;
+}
+
+extern "C" void pxw_world_destroy(void* handle)
+{
+    World* w = static_cast<World*>(handle);
+    if (!w)
+        return;
+    PxSimulationEventCallback* cb = w->scene->getSimulationEventCallback();
+    w->scene->setSimulationEventCallback(nullptr);
+    delete cb;
+    PX_RELEASE(w->material);
+    PX_RELEASE(w->scene);
+    delete w;
+}
+
+extern "C" void* pxw_shape_box(float hx, float hy, float hz)
+{
+    Shape* s = new Shape();
+    s->shapes.push_back(gPhysics->createShape(PxBoxGeometry(hx, hy, hz),
+        *gPhysics->createMaterial(0.6f, 0.5f, 0.1f)));
+    return s;
+}
+
+extern "C" void* pxw_shape_cylinder(float radius, float height)
+{
+    Shape* s = new Shape();
+    const float t = radius * 0.5f;
+    for (int i = 0; i < 8; ++i)
+    {
+        const float angle = i * 2.0f * PxPi / 8.0f;
+        const PxTransform pose(PxVec3(t * 0.5f * cosf(angle), 0.0f,
+            t * 0.5f * sinf(angle)));
+        PxShape* part = gPhysics->createShape(
+            PxBoxGeometry(t, height * 0.5f, t),
+            *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
+        part->setLocalPose(pose);
+        s->shapes.push_back(part);
+    }
+    return s;
+}
+
+extern "C" void* pxw_shape_tube(float radius, float height)
+{
+    Shape* s = new Shape();
+    const float rm = radius * 0.85f;
+    const float t = radius * 0.3f;
+    for (int i = 0; i < 12; ++i)
+    {
+        const float angle = i * 2.0f * PxPi / 12.0f;
+        const PxTransform pose(PxVec3(rm * cosf(angle), 0.0f, rm * sinf(angle)));
+        PxShape* part = gPhysics->createShape(PxBoxGeometry(t, height * 0.5f, t),
+            *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
+        part->setLocalPose(pose);
+        s->shapes.push_back(part);
+    }
+    return s;
+}
+
+extern "C" void pxw_shape_destroy(void* handle)
+{
+    Shape* s = static_cast<Shape*>(handle);
+    if (!s)
+        return;
+    for (PxShape* shape: s->shapes)
+        shape->release();
+    delete s;
+}
+
+extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
+    float mass, int kinematic, int role, const float* pos, const float* quat)
+{
+    World* w = static_cast<World*>(worldHandle);
+    Shape* s = static_cast<Shape*>(shapeHandle);
+    if (!w || !s)
+        return nullptr;
+    PxTransform pose(PxVec3(pos[0], pos[1], pos[2]),
+        PxQuat(quat[0], quat[1], quat[2], quat[3]));
+    PxRigidDynamic* body = gPhysics->createRigidDynamic(pose);
+    for (PxShape* shape: s->shapes)
+    {
+        PxFilterData data;
+        data.word0 = static_cast<PxU32>(role);
+        shape->setSimulationFilterData(data);
+        body->attachShape(*shape);
+    }
+    body->setMass(mass);
+    if (kinematic)
+        body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, true);
+    w->scene->addActor(*body);
+    return body;
+}
+
+extern "C" void pxw_body_destroy(void* handle)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (body)
+        body->release();
+}
+
+extern "C" void pxw_body_state(void* handle, float* pos, float* quat,
+    float* vel, float* angvel)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (!body)
+        return;
+    const PxTransform p = body->getGlobalPose();
+    pos[0] = p.p.x; pos[1] = p.p.y; pos[2] = p.p.z;
+    quat[0] = p.q.x; quat[1] = p.q.y; quat[2] = p.q.z; quat[3] = p.q.w;
+    PxVec3 v = body->getLinearVelocity();
+    vel[0] = v.x; vel[1] = v.y; vel[2] = v.z;
+    PxVec3 av = body->getAngularVelocity();
+    angvel[0] = av.x; angvel[1] = av.y; av[2] = av.z;
+}
+
+extern "C" void pxw_body_set_state(void* handle, const float* pos,
+    const float* quat, const float* vel, const float* angvel)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (!body)
+        return;
+    body->setGlobalPose(PxTransform(PxVec3(pos[0], pos[1], pos[2]),
+        PxQuat(quat[0], quat[1], quat[2], quat[3])));
+    body->setLinearVelocity(PxVec3(vel[0], vel[1], vel[2]));
+    body->setAngularVelocity(PxVec3(angvel[0], angvel[1], angvel[2]));
+}
+
+extern "C" void pxw_body_force(void* handle, float x, float y, float z)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (body)
+        body->addForce(PxVec3(x, y, z));
+}
+
+extern "C" void pxw_body_torque(void* handle, float x, float y, float z)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (body)
+        body->addTorque(PxVec3(x, y, z));
+}
+
+extern "C" void pxw_body_setup(void* handle, float mass, const float* inertia,
+    float linearDamping, float angularDamping, float cmOffsetX,
+    float cmOffsetY, float cmOffsetZ, int gravity)
+{
+    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    if (!body)
+        return;
+    body->setMass(mass);
+    body->setMassSpaceInertiaTensor(PxVec3(inertia[0], inertia[1], inertia[2]));
+    body->setLinearDamping(linearDamping);
+    body->setAngularDamping(angularDamping);
+    body->setCMassLocalPose(PxTransform(PxVec3(cmOffsetX, cmOffsetY, cmOffsetZ)));
+    body->setActorFlag(PxActorFlag::eDISABLE_GRAVITY, gravity == 0);
+}

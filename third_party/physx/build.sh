@@ -17,6 +17,14 @@ g++ -std=c++17 -O2 -fPIC -shared \
     -lPhysX_static_64 -lPhysXCommon_static_64 -lPhysXFoundation_static_64 \
     -lPhysXExtensions_static_64 -lPhysXGpu_64 -lcudart -lcuda
 
+g++ -std=c++17 -O2 -fPIC -shared \
+    -I"$physx/include" \
+    "$root/third_party/physx/physx_world_shim.cpp" \
+    -o "$root/libphysx_world_shim.so" \
+    -L"$physx/lib" \
+    -lPhysX_static_64 -lPhysXCommon_static_64 -lPhysXFoundation_static_64 \
+    -lPhysXExtensions_static_64 -lPhysXGpu_64 -lcudart -lcuda
+
 if [ ! -f "$root/libPhysXGpu_64.so" ]; then
     cp "$physx/lib/libPhysXGpu_64.so" "$root/libPhysXGpu_64.so"
 fi

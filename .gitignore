@@ -32,6 +32,7 @@ libjoltc.so
 
 # PhysX 5 GPU: C-слой и бинарник SDK копируются сборкой
 libphysx_shim.so
+libphysx_world_shim.so
 libPhysXGpu_64.so
 
 # Личные заметки и разовые файлы
