@@ -28,11 +28,18 @@ struct Shape
     std::vector<PxShape*> shapes;
 };
 
+struct BodyGravity
+{
+    PxRigidDynamic* body;
+    float accel;
+};
+
 struct World
 {
     PxScene* scene;
     PxMaterial* material;
     std::vector<PxRigidActor*> contacts;
+    std::vector<BodyGravity> gravities;
 };
 
 struct ContactListener: PxSimulationEventCallback
@@ -166,6 +173,9 @@ extern "C" void pxw_world_step(void* handle, float dt)
     if (!w)
         return;
     w->contacts.clear();
+    for (const BodyGravity& g: w->gravities)
+        if (g.accel != 9.81f && g.accel > 0.0f)
+            g.body->addForce(PxVec3(0.0f, -g.accel * g.body->getMass(), 0.0f));
     w->scene->simulate(dt);
     w->scene->fetchResults(true);
 }
@@ -414,18 +424,28 @@ extern "C" void pxw_body_torque(void* handle, float x, float y, float z)
         body->addTorque(PxVec3(x, y, z));
 }
 
-extern "C" void pxw_body_setup(void* handle, float mass, const float* inertia,
-    float linearDamping, float angularDamping, float cmOffsetX,
-    float cmOffsetY, float cmOffsetZ, int gravity)
+extern "C" void pxw_body_setup(void* worldHandle, void* handle, float mass,
+    const float* inertia, float linearDamping, float angularDamping,
+    float cmOffsetX, float cmOffsetY, float cmOffsetZ, float gravityAccel)
 {
+    World* world = static_cast<World*>(worldHandle);
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
     PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr;
-    if (!body)
+    if (!body || !world)
         return;
-    body->setMass(mass);
+    body->setMass(mass > 0.0f ? mass : 1.0f);
     body->setMassSpaceInertiaTensor(PxVec3(inertia[0], inertia[1], inertia[2]));
     body->setLinearDamping(linearDamping);
     body->setAngularDamping(angularDamping);
     body->setCMassLocalPose(PxTransform(PxVec3(cmOffsetX, cmOffsetY, cmOffsetZ)));
-    body->setActorFlag(PxActorFlag::eDISABLE_GRAVITY, gravity == 0);
+    // У PhysX нет gravity factor; нестандартную гравитацию даём силой.
+    const bool custom = gravityAccel != 9.81f;
+    body->setActorFlag(PxActorFlag::eDISABLE_GRAVITY, custom);
+    for (size_t i = 0; i < world->gravities.size(); ++i)
+        if (world->gravities[i].body == body)
+        {
+            world->gravities[i].accel = gravityAccel;
+            return;
+        }
+    world->gravities.push_back(BodyGravity{body, gravityAccel});
 }

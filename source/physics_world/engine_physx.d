@@ -31,8 +31,8 @@ extern(C) alias BodyStateFn = void function(void*, float*, float*, float*, float
 extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float)*,
     const(float)*, const(float)*);
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
-extern(C) alias BodySetupFn = void function(void*, float, const(float)*, float,
-    float, float, float, float, int);
+extern(C) alias BodySetupFn = void function(void*, void*, float, const(float)*,
+    float, float, float, float, float, float);
 extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*,
     const(float)*, const(float)*);
 extern(C) alias JointDriveFn = void function(void*, float, float);
@@ -313,9 +313,8 @@ private final class PhysXBody: PhysBody
         // значения лишь фиксируются повторно через C-слой.
         float[3] inertia = [inertia_.x, inertia_.y, inertia_.z];
         const Vector3f e = world_.toEngineDir(comOffset_);
-        PhysXLib.instance().bodySetup(handle, mass_, inertia.ptr,
-            linearDamping_, angularDamping_,
-            e.x, e.y, e.z, gravity_ > 0.0f ? 1 : 0);
+        PhysXLib.instance().bodySetup(world_.handle_, handle, mass_, inertia.ptr,
+            linearDamping_, angularDamping_, e.x, e.y, e.z, gravity_);
     }
 }
 
