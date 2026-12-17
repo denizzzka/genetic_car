@@ -174,7 +174,8 @@ extern "C" void pxw_world_step(void* handle, float dt)
         return;
     w->contacts.clear();
     for (const BodyGravity& g: w->gravities)
-        if (g.accel != 9.81f && g.accel > 0.0f)
+        if (g.accel != 9.81f && g.accel > 0.0f
+            && !g.body->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC))
             g.body->addForce(PxVec3(0.0f, -g.accel * g.body->getMass(), 0.0f));
     w->scene->simulate(dt);
     w->scene->fetchResults(true);
@@ -190,6 +191,20 @@ extern "C" unsigned pxw_world_contacts(void* handle, void** out, unsigned max)
     for (unsigned i = 0; i < n; ++i)
         out[i] = w->contacts[i];
     return n;
+}
+
+extern "C" void pxw_world_forget_body(void* worldHandle, void* bodyHandle)
+{
+    World* w = static_cast<World*>(worldHandle);
+    if (!w || !bodyHandle)
+        return;
+    for (size_t i = 0; i < w->gravities.size(); ++i)
+        if (w->gravities[i].body == bodyHandle)
+        {
+            w->gravities[i] = w->gravities.back();
+            w->gravities.pop_back();
+            return;
+        }
 }
 
 extern "C" void pxw_world_destroy(void* handle)
@@ -295,6 +310,10 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
     }
     for (PxShape* shape: s->shapes)
     {
+        // Балки в Jolt - сенсоры: они не толкают тела. В PhysX триггеры с
+        // GPU-шиной нестабильны, поэтому формы просто выводим из симуляции.
+        if (role == 3)
+            shape->setFlag(PxShapeFlag::eSIMULATION_SHAPE, false);
         PxFilterData data;
         data.word0 = static_cast<PxU32>(role);
         shape->setSimulationFilterData(data);

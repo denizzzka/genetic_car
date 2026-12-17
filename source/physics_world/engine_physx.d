@@ -27,6 +27,7 @@ extern(C) alias ShapeDestroyFn = void function(void*);
 extern(C) alias BodyCreateFn = void* function(void*, void*, float, int, int,
     const(float)*, const(float)*);
 extern(C) alias BodyDestroyFn = void function(void*);
+extern(C) alias WorldForgetFn = void function(void*, void*);
 extern(C) alias BodyStateFn = void function(void*, float*, float*, float*, float*);
 extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float)*,
     const(float)*, const(float)*);
@@ -44,6 +45,7 @@ extern(C) alias ErrorFn = const(char)* function();
 
 private __gshared PhysXLib lib_;
 private __gshared bool tried_;
+private __gshared Object pxLock_ = new Object();
 
 private struct PhysXLib
 {
@@ -58,6 +60,7 @@ private struct PhysXLib
     ShapeDestroyFn shapeDestroy;
     BodyCreateFn bodyCreate;
     BodyDestroyFn bodyDestroy;
+    WorldForgetFn worldForgetBody;
     BodyStateFn bodyState;
     BodySetStateFn bodySetState;
     BodyVectorFn bodyForce;
@@ -89,6 +92,8 @@ private struct PhysXLib
         lib_.shapeDestroy = cast(ShapeDestroyFn) sym(lib_.handle, "pxw_shape_destroy");
         lib_.bodyCreate = cast(BodyCreateFn) sym(lib_.handle, "pxw_body_create");
         lib_.bodyDestroy = cast(BodyDestroyFn) sym(lib_.handle, "pxw_body_destroy");
+        lib_.worldForgetBody = cast(WorldForgetFn) sym(lib_.handle,
+            "pxw_world_forget_body");
         lib_.bodyState = cast(BodyStateFn) sym(lib_.handle, "pxw_body_state");
         lib_.bodySetState = cast(BodySetStateFn) sym(lib_.handle, "pxw_body_set_state");
         lib_.bodyForce = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_force");
@@ -383,6 +388,8 @@ final class PhysXWorld: PhysWorld
 
     this()
     {
+        synchronized (pxLock_)
+        {
         auto lib = PhysXLib.instance();
         if (lib is null)
             throw new Exception("нет libphysx_world_shim.so");
@@ -397,10 +404,13 @@ final class PhysXWorld: PhysWorld
         }
         import dlib.core.memory : New;
         log_ = New!ContactLog();
+        }
     }
 
     override void step(double dt)
     {
+        synchronized (pxLock_)
+        {
         auto lib = PhysXLib.instance();
         lib.worldStep(handle_, cast(float)dt);
         foreach (body; bodies_)
@@ -414,6 +424,7 @@ final class PhysXWorld: PhysWorld
             auto b = found[i * 2 + 1] in byHandle_;
             if (a !is null && b !is null)
                 log_.add(*a, *b);
+        }
         }
     }
 
@@ -515,9 +526,11 @@ final class PhysXWorld: PhysWorld
         const Quaternionf er = toEngineRot(r);
         float[3] fp = [ep.x, ep.y, ep.z];
         float[4] fq = [er.x, er.y, er.z, er.w];
-        void* h = PhysXLib.instance().bodyCreate(handle_, pxShape.handle, mass,
-            motion == BodyMotion.kinematicBody ? 1 : 0,
-            roleCode(role), fp.ptr, fq.ptr);
+        void* h;
+        synchronized (pxLock_)
+            h = PhysXLib.instance().bodyCreate(handle_, pxShape.handle, mass,
+                motion == BodyMotion.kinematicBody ? 1 : 0,
+                roleCode(role), fp.ptr, fq.ptr);
         if (h is null)
             throw new Exception("PhysX: не удалось создать тело");
         auto body = new PhysXBody(this, h, role, motion, shape, p, r);
@@ -534,7 +547,11 @@ final class PhysXWorld: PhysWorld
         if (b is null)
             return;
         byHandle_.remove(b.handle);
-        PhysXLib.instance().bodyDestroy(b.handle);
+        synchronized (pxLock_)
+        {
+            PhysXLib.instance().worldForgetBody(handle_, b.handle);
+            PhysXLib.instance().bodyDestroy(b.handle);
+        }
         b.handle = null;
         foreach (i, x; bodies_)
             if (x is b)
@@ -637,9 +654,13 @@ final class PhysXWorld: PhysWorld
 
     override void clearScene()
     {
-        foreach (body; bodies_)
-            if (body.handle !is null)
-                PhysXLib.instance().bodyDestroy(body.handle);
+        synchronized (pxLock_)
+            foreach (body; bodies_)
+                if (body.handle !is null)
+                {
+                    PhysXLib.instance().worldForgetBody(handle_, body.handle);
+                    PhysXLib.instance().bodyDestroy(body.handle);
+                }
         bodies_ = null;
         foreach (joint; joints_)
             joint.dispose();
@@ -653,7 +674,8 @@ final class PhysXWorld: PhysWorld
         if (disposed_)
             return;
         clearScene();
-        PhysXLib.instance().worldDestroy(handle_);
+        synchronized (pxLock_)
+            PhysXLib.instance().worldDestroy(handle_);
         handle_ = null;
         disposed_ = true;
     }
