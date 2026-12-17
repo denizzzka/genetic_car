@@ -11,7 +11,7 @@
 		"bindbc-spirvcross": "0.1.1",
 		"box3d": "1.2.0",
 		"dagon": "1.6.3",
-		"dlib": "1.8.1",
+		"dlib": "1.8.3",
 		"fast_noise": "1.0.5"
 	}
 }
