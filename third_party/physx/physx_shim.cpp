@@ -27,6 +27,9 @@ struct Batch
     CUdeviceptr* snapPoses;
     CUdeviceptr* snapLinVel;
     CUdeviceptr* snapAngVel;
+    CUdeviceptr* bodyPoses;
+    CUdeviceptr* bodyLinVel;
+    CUdeviceptr* bodyAngVel;
     PxRigidDynamic** bodies;
     PxTransform* posesHost;
     enum { snapshotSlots = 7 };
@@ -138,6 +141,13 @@ extern "C" void* px_batch_create(PxU32 count, PxReal spacing)
     b->snapPoses = new CUdeviceptr[Batch::snapshotSlots];
     b->snapLinVel = new CUdeviceptr[Batch::snapshotSlots];
     b->snapAngVel = new CUdeviceptr[Batch::snapshotSlots];
+    const PxU32 bodySlots = count * Batch::snapshotSlots;
+    b->bodyPoses = new CUdeviceptr[bodySlots];
+    b->bodyLinVel = new CUdeviceptr[bodySlots];
+    b->bodyAngVel = new CUdeviceptr[bodySlots];
+    std::memset(b->bodyPoses, 0, bodySlots * sizeof(CUdeviceptr));
+    std::memset(b->bodyLinVel, 0, bodySlots * sizeof(CUdeviceptr));
+    std::memset(b->bodyAngVel, 0, bodySlots * sizeof(CUdeviceptr));
     for (PxU32 slot = 0; slot < Batch::snapshotSlots; ++slot)
     {
         cuda->memAlloc(&b->snapPoses[slot], count * sizeof(PxTransform));
@@ -231,6 +241,49 @@ extern "C" void px_batch_restore(void* handle, PxU32 slot)
         indices, PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY, b->count);
 }
 
+extern "C" void px_batch_snapshot_body(void* handle, PxU32 slot, PxU32 index)
+{
+    Batch* b = static_cast<Batch*>(handle);
+    if (!b || slot >= Batch::snapshotSlots || index >= b->count)
+        return;
+    const PxU32 k = slot * b->count + index;
+    PxCudaContext* cuda = b->cudaManager->getCudaContext();
+    if (b->bodyPoses[k] == 0)
+    {
+        cuda->memAlloc(&b->bodyPoses[k], sizeof(PxTransform));
+        cuda->memAlloc(&b->bodyLinVel[k], sizeof(PxVec3));
+        cuda->memAlloc(&b->bodyAngVel[k], sizeof(PxVec3));
+    }
+    const PxRigidDynamicGPUIndex* idx = reinterpret_cast<const PxRigidDynamicGPUIndex*>(
+        b->indicesDevice + index * sizeof(PxU32));
+    auto& api = b->scene->getDirectGPUAPI();
+    api.getRigidDynamicData(reinterpret_cast<void*>(b->bodyPoses[k]), idx,
+        PxRigidDynamicGPUAPIReadType::eGLOBAL_POSE, 1);
+    api.getRigidDynamicData(reinterpret_cast<void*>(b->bodyLinVel[k]), idx,
+        PxRigidDynamicGPUAPIReadType::eLINEAR_VELOCITY, 1);
+    api.getRigidDynamicData(reinterpret_cast<void*>(b->bodyAngVel[k]), idx,
+        PxRigidDynamicGPUAPIReadType::eANGULAR_VELOCITY, 1);
+}
+
+extern "C" void px_batch_restore_body(void* handle, PxU32 slot, PxU32 index)
+{
+    Batch* b = static_cast<Batch*>(handle);
+    if (!b || slot >= Batch::snapshotSlots || index >= b->count)
+        return;
+    const PxU32 k = slot * b->count + index;
+    if (b->bodyPoses[k] == 0)
+        return;
+    const PxRigidDynamicGPUIndex* idx = reinterpret_cast<const PxRigidDynamicGPUIndex*>(
+        b->indicesDevice + index * sizeof(PxU32));
+    auto& api = b->scene->getDirectGPUAPI();
+    api.setRigidDynamicData(reinterpret_cast<const void*>(b->bodyPoses[k]), idx,
+        PxRigidDynamicGPUAPIWriteType::eGLOBAL_POSE, 1);
+    api.setRigidDynamicData(reinterpret_cast<const void*>(b->bodyLinVel[k]), idx,
+        PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY, 1);
+    api.setRigidDynamicData(reinterpret_cast<const void*>(b->bodyAngVel[k]), idx,
+        PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY, 1);
+}
+
 extern "C" void px_batch_destroy(void* handle)
 {
     Batch* b = static_cast<Batch*>(handle);
@@ -248,7 +301,17 @@ extern "C" void px_batch_destroy(void* handle)
             if (b->snapLinVel[slot]) cuda->memFree(b->snapLinVel[slot]);
             if (b->snapAngVel[slot]) cuda->memFree(b->snapAngVel[slot]);
         }
+        const PxU32 bodySlots = b->count * Batch::snapshotSlots;
+        for (PxU32 k = 0; k < bodySlots; ++k)
+        {
+            if (b->bodyPoses[k]) cuda->memFree(b->bodyPoses[k]);
+            if (b->bodyLinVel[k]) cuda->memFree(b->bodyLinVel[k]);
+            if (b->bodyAngVel[k]) cuda->memFree(b->bodyAngVel[k]);
+        }
     }
+    delete[] b->bodyPoses;
+    delete[] b->bodyLinVel;
+    delete[] b->bodyAngVel;
     delete[] b->snapPoses;
     delete[] b->snapLinVel;
     delete[] b->snapAngVel;

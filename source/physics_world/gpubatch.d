@@ -8,6 +8,7 @@ extern(C) alias ErrorFn = const(char)* function();
 extern(C) alias StepFn = void function(void*, float, const(float)*, const(float)*, uint);
 extern(C) alias ReadFn = void function(void*, float*, uint);
 extern(C) alias SnapshotFn = void function(void*, uint);
+extern(C) alias BodySnapshotFn = void function(void*, uint, uint);
 extern(C) alias DestroyFn = void function(void*);
 
 /**
@@ -26,6 +27,8 @@ struct GpuBatch
     ReadFn readFn;
     SnapshotFn snapshotFn;
     SnapshotFn restoreFn;
+    BodySnapshotFn snapshotBodyFn;
+    BodySnapshotFn restoreBodyFn;
     DestroyFn destroyFn;
 
     static bool available()
@@ -48,9 +51,12 @@ struct GpuBatch
         readFn = cast(ReadFn) sym("px_batch_read");
         snapshotFn = cast(SnapshotFn) sym("px_batch_snapshot");
         restoreFn = cast(SnapshotFn) sym("px_batch_restore");
+        snapshotBodyFn = cast(BodySnapshotFn) sym("px_batch_snapshot_body");
+        restoreBodyFn = cast(BodySnapshotFn) sym("px_batch_restore_body");
         destroyFn = cast(DestroyFn) sym("px_batch_destroy");
         if (create is null || lastError is null || stepFn is null
             || readFn is null || snapshotFn is null || restoreFn is null
+            || snapshotBodyFn is null || restoreBodyFn is null
             || destroyFn is null)
             throw new Exception("в libphysx_shim.so нет нужных символов");
 
@@ -109,5 +115,15 @@ struct GpuBatch
     void restore(uint slot)
     {
         restoreFn(batch_, slot);
+    }
+
+    void snapshotBody(uint slot, uint index)
+    {
+        snapshotBodyFn(batch_, slot, index);
+    }
+
+    void restoreBody(uint slot, uint index)
+    {
+        restoreBodyFn(batch_, slot, index);
     }
 }
