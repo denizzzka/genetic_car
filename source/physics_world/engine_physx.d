@@ -322,6 +322,7 @@ private class PhysXJoint: PhysSteerJoint
         pivotB_ = pb;
         axis_ = axis;
         limit_ = limit;
+        target_ = 0.0f;
     }
 
     override PhysBody bodyA() @property { return bodyA_; }
@@ -391,10 +392,13 @@ final class PhysXWorld: PhysWorld
         const vec3 masterPos = master.pos_ + master.rot_.rotate(joint.pivotA_);
         const vec3 wheelPos = wheel.pos_ + wheel.rot_.rotate(joint.pivotB_);
         const vec3 delta = masterPos - wheelPos;
-        if (delta.length > 0.0f)
+        if (delta.length > 1e-5f)
         {
-            wheel.pos_ += delta;
-            wheel.push();
+            // Резкий телепорт Position ломает солвер: подтягиваем скоростью.
+            Vector3f v = wheel.vel_ + delta * 10.0f;
+            if (v.length > 5.0f)
+                v = v / v.length * 5.0f;
+            wheel.velocity(v);
         }
         if (joint.target_ != 0.0f)
             wheel.addTorque(joint.axis_ * joint.target_ * 0.1f);
@@ -430,17 +434,15 @@ final class PhysXWorld: PhysWorld
     override Quaternionf toEngineRot(const Quaternionf carRot)
     {
         Quaternionf c = carToPhysXQuat;
-        Quaternionf r;
-        r.vectorof = c.vectorof * carRot.vectorof;
-        return r;
+        Quaternionf cr = carRot;
+        return c * cr;
     }
 
     override Quaternionf toCarRot(const Quaternionf engineRot)
     {
         Quaternionf c = carToPhysXQuat;
-        Quaternionf r;
-        r.vectorof = c.conj.vectorof * engineRot.vectorof;
-        return r;
+        Quaternionf er = engineRot;
+        return c.conj * er;
     }
 
     override PhysShape boxShape(const vec3 halfExtent)
@@ -475,12 +477,8 @@ final class PhysXWorld: PhysWorld
     override PhysBody createFlatGround(float halfExtent, uint cells, float topZ)
     {
         auto shape = boxShape(vec3(halfExtent, 0.05f, halfExtent));
-        // Пол в C-слое уже лежит в y=0; статический box с нулевой массой
-        // превращался в dynamic body с NaN, поэтому держим малую массу без
-        // гравитации и не двигаем тело после создания.
-        auto body = createBody(BodyRole.ground, BodyMotion.staticBody, shape, 1.0f);
-        body.gravity(0.0f);
-        return body;
+        // Пол в C-слое уже лежит в y=0; тело создаётся статическим.
+        return createBody(BodyRole.ground, BodyMotion.staticBody, shape, 0.0f);
     }
 
     override PhysBody createHeightfieldGround(const float[] heights, uint dims,

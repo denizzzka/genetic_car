@@ -1,5 +1,6 @@
 // extern "C" слой PhysX 5 GPU для контракта PhysWorld.
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -19,7 +20,7 @@ PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
 
-enum { roles = 5, maxContacts = 2048 };
+enum { roles = 6, maxContacts = 2048 };
 int gInteractions[roles][roles];
 
 struct Shape
@@ -81,6 +82,11 @@ bool ensureInit()
     gInteractions[3][3] = 0; // beam-beam не сталкивается
     gInteractions[3][2] = 0; // beam-wheel не сталкивается
     gInteractions[2][3] = 0;
+    for (int i = 0; i < roles; ++i)
+    {
+        gInteractions[5][i] = 0; // роль 5 - бестелесный мастер
+        gInteractions[i][5] = 0;
+    }
     return true;
 }
 
@@ -127,7 +133,7 @@ extern "C" void* pxw_world_create(float gravity)
     if (!ensureInit())
         return nullptr;
     PxSceneDesc desc(gPhysics->getTolerancesScale());
-    desc.gravity = PxVec3(0.0f, gravity, 0.0f);
+    desc.gravity = PxVec3(0.0f, -gravity, 0.0f);
     desc.cpuDispatcher = gDispatcher;
     desc.filterShader = filterShader;
     desc.cudaContextManager = gCudaManager;
@@ -248,66 +254,92 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
         return nullptr;
     PxTransform pose(PxVec3(pos[0], pos[1], pos[2]),
         PxQuat(quat[0], quat[1], quat[2], quat[3]));
-    PxRigidDynamic* body = gPhysics->createRigidDynamic(pose);
+    PxRigidActor* actor = nullptr;
+    if (role == 0)
+        actor = gPhysics->createRigidStatic(pose);
+    else
+        actor = gPhysics->createRigidDynamic(pose);
+    if (role == 1 && s->shapes.empty())
+    {
+        // Master - чистая масса без формы; PhysX не считает тела без формы,
+        // поэтому вешаем крошечный неконтактирующий ящик.
+        PxShape* stub = gPhysics->createShape(PxBoxGeometry(0.01f, 0.01f, 0.01f),
+            *w->material);
+        PxFilterData data;
+        data.word0 = 5;
+        stub->setSimulationFilterData(data);
+        actor->attachShape(*stub);
+    }
     for (PxShape* shape: s->shapes)
     {
         PxFilterData data;
         data.word0 = static_cast<PxU32>(role);
         shape->setSimulationFilterData(data);
-        body->attachShape(*shape);
+        actor->attachShape(*shape);
     }
-    body->setMass(mass);
-    if (kinematic)
-        body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, true);
-    w->scene->addActor(*body);
-    return body;
+    if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
+    {
+        body->setMass(mass);
+        if (kinematic)
+            body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, true);
+    }
+    w->scene->addActor(*actor);
+    return actor;
 }
 
 extern "C" void pxw_body_destroy(void* handle)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
-    if (body)
-        body->release();
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (actor)
+        actor->release();
 }
 
 extern "C" void pxw_body_state(void* handle, float* pos, float* quat,
     float* vel, float* angvel)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
-    if (!body)
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (!actor)
         return;
-    const PxTransform p = body->getGlobalPose();
+    const PxTransform p = actor->getGlobalPose();
     pos[0] = p.p.x; pos[1] = p.p.y; pos[2] = p.p.z;
     quat[0] = p.q.x; quat[1] = p.q.y; quat[2] = p.q.z; quat[3] = p.q.w;
-    PxVec3 v = body->getLinearVelocity();
-    vel[0] = v.x; vel[1] = v.y; vel[2] = v.z;
-    PxVec3 av = body->getAngularVelocity();
-    angvel[0] = av.x; angvel[1] = av.y; av[2] = av.z;
+    vel[0] = 0.0f; vel[1] = 0.0f; vel[2] = 0.0f;
+    angvel[0] = 0.0f; angvel[1] = 0.0f; angvel[2] = 0.0f;
+    if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
+    {
+        PxVec3 v = body->getLinearVelocity();
+        vel[0] = v.x; vel[1] = v.y; vel[2] = v.z;
+        PxVec3 av = body->getAngularVelocity();
+        angvel[0] = av.x; angvel[1] = av.y; angvel[2] = av.z;
+    }
 }
 
 extern "C" void pxw_body_set_state(void* handle, const float* pos,
     const float* quat, const float* vel, const float* angvel)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
-    if (!body)
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (!actor)
         return;
-    body->setGlobalPose(PxTransform(PxVec3(pos[0], pos[1], pos[2]),
+    actor->setGlobalPose(PxTransform(PxVec3(pos[0], pos[1], pos[2]),
         PxQuat(quat[0], quat[1], quat[2], quat[3])));
-    body->setLinearVelocity(PxVec3(vel[0], vel[1], vel[2]));
-    body->setAngularVelocity(PxVec3(angvel[0], angvel[1], angvel[2]));
+    if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
+    {
+        body->setLinearVelocity(PxVec3(vel[0], vel[1], vel[2]));
+        body->setAngularVelocity(PxVec3(angvel[0], angvel[1], angvel[2]));
+    }
 }
 
 extern "C" void pxw_body_force(void* handle, float x, float y, float z)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
-    if (body)
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
         body->addForce(PxVec3(x, y, z));
 }
 
 extern "C" void pxw_body_torque(void* handle, float x, float y, float z)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
-    if (body)
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
         body->addTorque(PxVec3(x, y, z));
 }
 
@@ -315,7 +347,8 @@ extern "C" void pxw_body_setup(void* handle, float mass, const float* inertia,
     float linearDamping, float angularDamping, float cmOffsetX,
     float cmOffsetY, float cmOffsetZ, int gravity)
 {
-    PxRigidDynamic* body = static_cast<PxRigidDynamic*>(handle);
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr;
     if (!body)
         return;
     body->setMass(mass);
