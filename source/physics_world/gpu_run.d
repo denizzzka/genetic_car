@@ -1,6 +1,7 @@
 module physics_world.gpu_run;
 
 import std.algorithm : max;
+import std.process : environment;
 import std.stdio : writefln;
 
 import dlib.math.vector : vec3;
@@ -87,7 +88,9 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     auto farthest = new double[count];
     auto lastProgress = new double[count];
     auto failed = new bool[count];
+    const bool stallProbe = environment.get("GENETIC_CAR_GPU_STALL") == "1";
     size_t retryCount;
+    size_t maxAttempts;
 
     foreach (i, buggy; buggies)
     {
@@ -109,6 +112,9 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
         {
             const float gas = retries[i].throttle(time);
             fz[i] = failed[i] ? 0.0f : buggies[i].frame.motorPower * gas;
+            // Диагностика: каждый десятый багги стоит без газа и застревает.
+            if (stallProbe && i % 10 == 0)
+                fz[i] = 0.0f;
         }
         batch.step(dt, fx, fz);
 
@@ -148,6 +154,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             }
             batch.restoreBody(snap.slot, cast(uint)i);
             ++retryCount;
+            maxAttempts = max(maxAttempts, cast(size_t)retries[i].attempts);
             histories[i].truncateAfter(snap.time);
             batch.read(pos);
             const float z = pos[i * 3 + 2];
@@ -158,7 +165,8 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     }
 
     if (retryCount)
-        writefln("physx GPU: откатов за поколение: %d", retryCount);
+        writefln("physx GPU: откатов за поколение: %d, макс попыток у одного: %d",
+            retryCount, maxAttempts);
 
     foreach (i, buggy; buggies)
     {
@@ -194,4 +202,54 @@ unittest
 
     history.truncateAfter(snap.time);
     assert(history.latestBefore(0.0) is null, "старые снимки обрезаны");
+}
+
+// Откат проверяется по фитнесу, а не по бит-в-бит совпадению поз: warm start
+// не восстанавливается, поэтому требуем только близкий результат заезда.
+unittest
+{
+    import std.math : abs;
+
+    if (!GpuBatch.available())
+        return;
+
+    enum uint n = 8;
+    enum float dt = 1.0f / 60.0f;
+    auto fx = new float[n];
+    auto fz = new float[n];
+    fz[] = 10.0f;
+    auto pos = new float[n * 3];
+    auto base = new float[n * 3];
+
+    double distPlain;
+    {
+        auto plain = GpuBatch(n, 8.0f);
+        plain.read(base);
+        foreach (_; 0 .. 300)
+            plain.step(dt, fx, fz);
+        plain.read(pos);
+        distPlain = pos[2] - base[2];
+    }
+
+    double distRollback;
+    {
+        auto rollback = GpuBatch(n, 8.0f);
+        rollback.read(base);
+        foreach (_; 0 .. 60)
+            rollback.step(dt, fx, fz);
+        foreach (i; 0 .. n)
+            rollback.snapshotBody(0, cast(uint)i);
+        foreach (_; 0 .. 240)
+            rollback.step(dt, fx, fz);
+        foreach (i; 0 .. n)
+            rollback.restoreBody(0, cast(uint)i);
+        foreach (_; 0 .. 240)
+            rollback.step(dt, fx, fz);
+        rollback.read(pos);
+        distRollback = pos[2] - base[2];
+    }
+
+    assert(distPlain > 0.0);
+    assert(abs(distRollback - distPlain) <= 0.05 * distPlain,
+        "откат должен давать близкий фитнес, а не бит-в-бит позы");
 }
