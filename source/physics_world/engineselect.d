@@ -32,6 +32,7 @@ enum PhysicsEngine
     newton,
     jolt,
     box3d,
+    physx,
 }
 
 /// Имя движка для вывода и разбора командной строки: `jolt`/`newton`/`box3d`.
@@ -42,6 +43,7 @@ string engineName(PhysicsEngine e) @property
         case PhysicsEngine.newton: return "newton";
         case PhysicsEngine.jolt: return "jolt";
         case PhysicsEngine.box3d: return "box3d";
+        case PhysicsEngine.physx: return "physx";
     }
 }
 
@@ -75,13 +77,16 @@ string[] selectEngine(string[] args)
         }
         else
             continue;
-        enforce(name == "jolt" || name == "newton" || name == "box3d",
-            "неизвестный движок: " ~ name ~ " (доступны jolt, newton, box3d)");
+        enforce(name == "jolt" || name == "newton" || name == "box3d"
+            || name == "physx",
+            "неизвестный движок: " ~ name
+            ~ " (доступны jolt, newton, box3d, physx)");
         switch (name)
         {
             case "jolt": selected_ = PhysicsEngine.jolt; break;
             case "newton": selected_ = PhysicsEngine.newton; break;
             case "box3d": selected_ = PhysicsEngine.box3d; break;
+            case "physx": selected_ = PhysicsEngine.physx; break;
             default: assert(false);
         }
         chosen_ = true;
@@ -117,6 +122,9 @@ PhysWorld createPhysWorld()
             return physics_world.engine_jolt.createPhysWorld();
         case PhysicsEngine.box3d:
             return physics_world.engine_box3d.createPhysWorld();
+        case PhysicsEngine.physx:
+            throw new Exception(
+                "PhysX GPU работает батчем: createPhysWorld не поддерживается");
     }
 }
 
