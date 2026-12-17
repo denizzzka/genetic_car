@@ -101,6 +101,9 @@ PxFilterFlags filterShader(PxFilterObjectAttributes, PxFilterData data0,
     const int rule = gInteractions[a][b];
     if (rule == 0)
         return PxFilterFlags(PxFilterFlag::eKILL);
+    // Без eSOLVE_CONTACT и eDETECT_DISCRETE_CONTACT контакты не решаются,
+    // колёса висят в воздухе даже при визуальном пересечении с землёй.
+    pairFlags = PxPairFlag::eSOLVE_CONTACT | PxPairFlag::eDETECT_DISCRETE_CONTACT;
     if (rule == 2)
         pairFlags |= PxPairFlag::eNOTIFY_TOUCH_FOUND;
     return PxFilterFlags();
