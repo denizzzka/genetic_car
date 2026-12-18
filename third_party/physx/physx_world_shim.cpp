@@ -23,7 +23,7 @@ PxDefaultAllocator gAllocator;
 PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
-float gFriction = 2.9f;
+float gFriction = 5.0f;
 
 PxMaterial* createPhysicsMaterial()
 {
