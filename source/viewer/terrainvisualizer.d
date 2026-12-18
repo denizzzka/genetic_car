@@ -183,13 +183,9 @@ final class TerrainVisualizer
     private Mesh buildTileMesh(const TerrainTileData tile, const TerrainConfig cfg,
         int tx, int ty, float tileSize)
     {
-        // Визуальная сетка реже физической: реальеф читается, а вершин в 4 раза меньше.
-        enum uint decim = 8;
-        const uint visualCells = cfg.cells / decim;
-        const uint W = visualCells + 1;
+        const uint W = cfg.cells + 1;
         const uint n = W * W;
-        const uint fullW = cfg.cells + 1;
-        const float cell = tileSize / cast(float) visualCells;
+        const float cell = tileSize / cast(float) cfg.cells;
 
         const vec3 corner = origin
             + frameForward * (cast(float) tx * tileSize - gridHalfShift(cfg))
@@ -208,11 +204,9 @@ final class TerrainVisualizer
             foreach (kx; 0 .. W)
             {
                 const size_t i = ky * W + kx;
-                // Сетка высот хранится как [forward·fullW + right], а вершина
-                // этой итерации — (forward = kx·decim, right = ky·decim).
-                const uint skx = kx * decim;
-                const uint sky = ky * decim;
-                const float h = tile.heights[skx * fullW + sky];
+                // Сетка высот хранится как [forward·W + right], а вершина
+                // этой итерации — (forward = kx, right = ky).
+                const float h = tile.heights[kx * W + ky];
                 const vec3 p = corner
                     + frameForward * (cast(float) kx * cell)
                     + frameRight * (cast(float) ky * cell);
@@ -224,14 +218,14 @@ final class TerrainVisualizer
 
                 // Нормаль центральными разностями по сетке высот: вдоль
                 // forward меняется старший индекс, вдоль right — младший.
-                const uint fw = skx + decim < fullW ? skx + decim : fullW - 1;
-                const uint bk = skx >= decim ? skx - decim : 0;
-                const uint rt = sky + decim < fullW ? sky + decim : fullW - 1;
-                const uint lf = sky >= decim ? sky - decim : 0;
-                const float hFw = tile.heights[fw * fullW + sky];
-                const float hBk = tile.heights[bk * fullW + sky];
-                const float hRt = tile.heights[skx * fullW + rt];
-                const float hLf = tile.heights[skx * fullW + lf];
+                const float hFw = (kx + 1 < W) ? tile.heights[(kx + 1) * W + ky]
+                    : tile.heights[(kx - 1) * W + ky];
+                const float hBk = (kx > 0) ? tile.heights[(kx - 1) * W + ky]
+                    : tile.heights[(kx + 1) * W + ky];
+                const float hRt = (ky + 1 < W) ? tile.heights[kx * W + ky + 1]
+                    : tile.heights[kx * W + ky - 1];
+                const float hLf = (ky > 0) ? tile.heights[kx * W + ky - 1]
+                    : tile.heights[kx * W + ky + 1];
                 const float gu = (hFw - hBk) / (2.0f * cell);
                 const float gv = (hRt - hLf) / (2.0f * cell);
                 // Градиент вдоль курса даёт компоненту по Y каркаса, вдоль

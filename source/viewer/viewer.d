@@ -134,7 +134,7 @@ class BuggyScene: Scene
     enum float trackMarkLen = 0.1f;
     enum float trackMarkWidth = wheelWidth;
     enum float trackStep = 0.25f;
-    enum size_t trackCap = 16;
+    enum size_t trackCap = 512;
 
     /// Камера-орбита; в живом заезде плавно ведёт центр масс машины.
     private FreeviewComponent freeview;
@@ -227,8 +227,7 @@ class BuggyScene: Scene
         game.renderer.activeCamera = camera;
 
         auto sun = addLight(LightType.Sun);
-        // Тени на слабом GPU съедают кадр; рельеф и так читается по высотам.
-        sun.shadowEnabled = false;
+        sun.shadowEnabled = true;
         sun.energy = 10.0f;
         sun.pitch(-45.0f);
 
@@ -1239,20 +1238,13 @@ class MyGame: Game
     /// Частота кадров на экране, Гц. Ровно столько зовём мир — он сам
     /// решает, дробить ли шаг. Это симуляция, а не игра, — если система не
     /// укладывается, физика отстаёт, и пользователь смотрит слайд-шоу.
-    enum uint renderRate = 60;
+    enum uint renderRate = 30;
 
     this(uint w, uint h, bool fullscreen, string title, string[] args)
     {
         super(w, h, fullscreen, title, args);
         updatesPerSecond = renderRate;
         cadencer.setFrequency(renderRate);
-        import dagon.render.simple : SimpleRenderer;
-        import dlib.core.memory : New, Delete;
-        auto simple = New!SimpleRenderer(this, this);
-        simple.setViewport(0, 0, drawableWidth, drawableHeight);
-        Delete(deferredRenderer);
-        deferredRenderer = null;
-        renderer = simple;
         currentScene = New!BuggyScene(this);
     }
 }
