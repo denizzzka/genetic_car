@@ -46,7 +46,7 @@ extern(C) alias ErrorFn = const(char)* function();
 
 private __gshared PhysXLib lib_;
 private __gshared bool tried_;
-private __gshared Object pxLock_ = new Object();
+private __gshared Object pxInitLock_ = new Object();
 
 private struct PhysXLib
 {
@@ -77,6 +77,14 @@ private struct PhysXLib
     ErrorFn lastError;
 
     static PhysXLib* instance()
+    {
+        if (tried_)
+            return lib_.handle ? &lib_ : null;
+        synchronized (pxInitLock_)
+            return init();
+    }
+
+    private static PhysXLib* init()
     {
         if (tried_)
             return lib_.handle ? &lib_ : null;
@@ -284,14 +292,14 @@ private final class PhysXBody: PhysBody
     override void addForce(Vector3f f)
     {
         const Vector3f e = world_.toEngineDir(f);
-        synchronized (pxLock_)
+        synchronized (world_.lock_)
             PhysXLib.instance().bodyForce(handle, e.x, e.y, e.z);
     }
 
     override void addTorque(Vector3f t)
     {
         const Vector3f e = world_.toEngineDir(t);
-        synchronized (pxLock_)
+        synchronized (world_.lock_)
             PhysXLib.instance().bodyTorque(handle, e.x, e.y, e.z);
     }
 
@@ -307,7 +315,7 @@ private final class PhysXBody: PhysBody
         float[4] fq = [r.x, r.y, r.z, r.w];
         float[3] fv = [v.x, v.y, v.z];
         float[3] fw = [w.x, w.y, w.z];
-        synchronized (pxLock_)
+        synchronized (world_.lock_)
             PhysXLib.instance().bodySetState(handle, fp.ptr, fq.ptr, fv.ptr, fw.ptr);
     }
 
@@ -328,7 +336,7 @@ private final class PhysXBody: PhysBody
         // значения лишь фиксируются повторно через C-слой.
         float[3] inertia = [inertia_.x, inertia_.y, inertia_.z];
         const Vector3f e = world_.toEngineDir(comOffset_);
-        synchronized (pxLock_)
+        synchronized (world_.lock_)
             PhysXLib.instance().bodySetup(world_.handle_, handle, mass_, inertia.ptr,
                 linearDamping_, angularDamping_, e.x, e.y, e.z, gravity_);
     }
@@ -396,10 +404,11 @@ final class PhysXWorld: PhysWorld
     private PhysXBody[void*] byHandle_;
     private ContactLog* log_;
     private bool disposed_;
+    private Object lock_ = new Object();
 
     this()
     {
-        synchronized (pxLock_)
+        synchronized (lock_)
         {
         auto lib = PhysXLib.instance();
         if (lib is null)
@@ -420,7 +429,7 @@ final class PhysXWorld: PhysWorld
 
     override void step(double dt)
     {
-        synchronized (pxLock_)
+        synchronized (lock_)
         {
         auto lib = PhysXLib.instance();
         lib.worldStep(handle_, cast(float)dt);
@@ -538,7 +547,7 @@ final class PhysXWorld: PhysWorld
         float[3] fp = [ep.x, ep.y, ep.z];
         float[4] fq = [er.x, er.y, er.z, er.w];
         void* h;
-        synchronized (pxLock_)
+        synchronized (lock_)
             h = PhysXLib.instance().bodyCreate(handle_, pxShape.handle, mass,
                 motion == BodyMotion.kinematicBody ? 1 : 0,
                 roleCode(role), fp.ptr, fq.ptr);
@@ -558,7 +567,7 @@ final class PhysXWorld: PhysWorld
         if (b is null)
             return;
         byHandle_.remove(b.handle);
-        synchronized (pxLock_)
+        synchronized (lock_)
         {
             PhysXLib.instance().worldForgetBody(handle_, b.handle);
             PhysXLib.instance().bodyDestroy(b.handle);
@@ -665,7 +674,7 @@ final class PhysXWorld: PhysWorld
 
     override void clearScene()
     {
-        synchronized (pxLock_)
+        synchronized (lock_)
             foreach (body; bodies_)
                 if (body.handle !is null)
                 {
@@ -685,7 +694,7 @@ final class PhysXWorld: PhysWorld
         if (disposed_)
             return;
         clearScene();
-        synchronized (pxLock_)
+        synchronized (lock_)
             PhysXLib.instance().worldDestroy(handle_);
         handle_ = null;
         disposed_ = true;

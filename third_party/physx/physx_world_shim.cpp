@@ -66,9 +66,12 @@ struct ContactListener: PxSimulationEventCallback
         if (!world)
             return;
         for (PxU32 i = 0; i < count; ++i)
-            if (pairs[i].events & PxPairFlag::eNOTIFY_TOUCH_FOUND)
-                world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[0]));
-                world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[1]));
+        {
+            if (!(pairs[i].events & PxPairFlag::eNOTIFY_TOUCH_FOUND))
+                continue;
+            world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[0]));
+            world->contacts.push_back(static_cast<PxRigidActor*>(header.actors[1]));
+        }
     }
 };
 

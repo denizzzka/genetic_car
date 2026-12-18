@@ -118,6 +118,8 @@ class BuggyScene: Scene
 
     private HelpOverlay help;
     private bool hWasHandled_;
+    private size_t fpsFrames_;
+    private StopWatch fpsWatch_;
 
     /// Следы колёс живого заезда: пятно на земле, когда колесо на ней стоит и
     /// прошло с прошлого пятна trackStep. Пул по кругу — за длинный заезд
@@ -132,7 +134,7 @@ class BuggyScene: Scene
     enum float trackMarkLen = 0.1f;
     enum float trackMarkWidth = wheelWidth;
     enum float trackStep = 0.25f;
-    enum size_t trackCap = 512;
+    enum size_t trackCap = 16;
 
     /// Камера-орбита; в живом заезде плавно ведёт центр масс машины.
     private FreeviewComponent freeview;
@@ -225,7 +227,8 @@ class BuggyScene: Scene
         game.renderer.activeCamera = camera;
 
         auto sun = addLight(LightType.Sun);
-        sun.shadowEnabled = true;
+        // Тени на слабом GPU съедают кадр; рельеф и так читается по высотам.
+        sun.shadowEnabled = false;
         sun.energy = 10.0f;
         sun.pitch(-45.0f);
 
@@ -363,6 +366,19 @@ class BuggyScene: Scene
     override void update(Time t)
     {
         super.update(t);
+        import std.process : environment;
+        if (environment.get("PX_FPS") == "1")
+        {
+            ++fpsFrames_;
+            if (fpsFrames_ == 1)
+                fpsWatch_ = StopWatch(AutoStart.yes);
+            if (fpsFrames_ % 60 == 0)
+            {
+                writefln("viewer fps=%.1f",
+                    60.0 / (fpsWatch_.peek.total!"msecs" / 1000.0));
+                fpsWatch_ = StopWatch(AutoStart.yes);
+            }
+        }
 
         // Камера-орбита плавно ведёт центр массы живой машины; угол обзора
         // остаётся за мышью (повороты/зум не сбрасываются). Точка орбиты в
@@ -1223,13 +1239,20 @@ class MyGame: Game
     /// Частота кадров на экране, Гц. Ровно столько зовём мир — он сам
     /// решает, дробить ли шаг. Это симуляция, а не игра, — если система не
     /// укладывается, физика отстаёт, и пользователь смотрит слайд-шоу.
-    enum uint renderRate = 30;
+    enum uint renderRate = 60;
 
     this(uint w, uint h, bool fullscreen, string title, string[] args)
     {
         super(w, h, fullscreen, title, args);
         updatesPerSecond = renderRate;
         cadencer.setFrequency(renderRate);
+        import dagon.render.simple : SimpleRenderer;
+        import dlib.core.memory : New, Delete;
+        auto simple = New!SimpleRenderer(this, this);
+        simple.setViewport(0, 0, drawableWidth, drawableHeight);
+        Delete(deferredRenderer);
+        deferredRenderer = null;
+        renderer = simple;
         currentScene = New!BuggyScene(this);
     }
 }
