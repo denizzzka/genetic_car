@@ -31,6 +31,10 @@ private __gshared PhysicsEngine selected_ = PhysicsEngine.physx;
 /// Движок назвали в командной строке — тогда своё мнение не навязываем.
 private __gshared bool chosen_;
 
+/// TGS-солвер PhysX теряет меньше энергии в контактах, чем Jolt PGS;
+/// подтягиваем момент привода, чтобы дистанция совпадала с Jolt.
+enum float physXDriveScale = 0.92f;
+
 enum PhysicsEngine
 {
     newton,

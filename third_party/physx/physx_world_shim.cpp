@@ -166,6 +166,7 @@ extern "C" void* pxw_world_create(float gravity)
     desc.gravity = PxVec3(0.0f, -gravity, 0.0f);
     desc.cpuDispatcher = gDispatcher;
     desc.filterShader = filterShader;
+    desc.solverType = PxSolverType::eTGS;
     if (std::getenv("PX_GPU"))
     {
         desc.cudaContextManager = gCudaManager;
