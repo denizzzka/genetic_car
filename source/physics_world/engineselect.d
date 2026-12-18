@@ -31,6 +31,10 @@ private __gshared PhysicsEngine selected_ = PhysicsEngine.physx;
 /// Движок назвали в командной строке — тогда своё мнение не навязываем.
 private __gshared bool chosen_;
 
+/// На 120 Гц PhysX сцепление держит лучше, чем Jolt; масштаб привода
+/// выравнивает дистанции. Действует только на PhysX.
+enum float physXDriveScale = 0.85f;
+
 enum PhysicsEngine
 {
     newton,

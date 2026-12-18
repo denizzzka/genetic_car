@@ -549,6 +549,10 @@ final class BuggyPhysics
                 // колесо крутится по «генному» направлению оси, текущая
                 // ориентация знак не разворачивает.
                 float t = throttle * fr.motorPower / baseThrottle;
+                import physics_world.engineselect : selectedEngine, PhysicsEngine,
+                    physXDriveScale;
+                if (selectedEngine == PhysicsEngine.physx)
+                    t *= physXDriveScale;
                 const float cap = wheelAxialMom[i] * maxWheelAngularAccel;
                 if (abs(t) > cap)
                     t = copysign(cap, t);

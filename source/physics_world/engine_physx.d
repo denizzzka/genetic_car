@@ -493,7 +493,7 @@ final class PhysXWorld: PhysWorld
         }
     }
 
-    override double updateRate() @property { return 60.0; }
+    override double updateRate() @property { return 120.0; }
     override void useCallingThread() {}
     override immutable vec3 right() @property { return vec3(1, 0, 0); }
     override immutable vec3 forward() @property { return vec3(0, -1, 0); }

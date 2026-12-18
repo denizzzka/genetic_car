@@ -1015,7 +1015,7 @@ final class JoltPhysWorld : PhysWorld
     /// 30 Гц наружу — столько мы зовём мир. Два collision steps разрешают
     /// контакты чаще, но 60 вызовам в секунду не равны: за вызов тело
     /// интегрируется один раз, а не два.
-    override double updateRate() @property { return 30.0; }
+    override double updateRate() @property { return 120.0; }
 
     override const(ContactPair)[] contacts() const { return ctx_.log.pairs; }
 
