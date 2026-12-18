@@ -33,7 +33,7 @@ private __gshared bool chosen_;
 
 /// На 120 Гц PhysX сцепление держит лучше, чем Jolt; масштаб привода
 /// выравнивает дистанции. Действует только на PhysX.
-enum float physXDriveScale = 0.85f;
+enum float physXDriveScale = 0.95f;
 
 enum PhysicsEngine
 {

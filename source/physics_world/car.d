@@ -389,6 +389,9 @@ final class BuggyPhysics
 
     /// Время симуляции этого мира, с: по нему ставятся снимки в буфер.
     private double elapsed_ = 0.0;
+    private double controlAccum_;
+    private Vector3f[] heldDrive_;
+    private Vector3f[] heldTraction_;
 
     /// Последний поданный газ: снимок хранит его для повтора с другим газом.
     private float lastThrottle_ = 0.0f;
@@ -511,9 +514,24 @@ final class BuggyPhysics
         failBeams_.length = 0;
         failWheels_.length = 0;
 
-        applyDrive(throttle);
-        applyWheelSpinGovernor(dt);
-        applySteer();
+        controlAccum_ += dt;
+        if (controlAccum_ >= controlPeriod - 1e-9)
+        {
+            controlAccum_ -= controlPeriod;
+            foreach (ref v; heldDrive_)
+                v = Vector3f(0.0f, 0.0f, 0.0f);
+            foreach (ref v; heldTraction_)
+                v = Vector3f(0.0f, 0.0f, 0.0f);
+            applyDrive(throttle);
+            applyWheelSpinGovernor(controlPeriod);
+            applySteer();
+        }
+        applyHeldTorques();
+        if (steerJoint_ !is null)
+        {
+            import physics_world.engine_physx : applySteerDrive;
+            applySteerDrive(steerJoint_);
+        }
         world.step(dt);
         elapsed_ += dt;
         syncBodies();
@@ -522,6 +540,20 @@ final class BuggyPhysics
         updateStall(dt);
         if (terrainWorld_ !is null && master !is null)
             terrainWorld_.updateAround(master.worldPosition);
+    }
+
+    private void applyHeldTorques()
+    {
+        foreach (i, w; wheelBodies)
+            if (w !is null)
+            {
+                if (i < heldDrive_.length
+                    && heldDrive_[i] != Vector3f(0.0f, 0.0f, 0.0f))
+                    w.addTorque(heldDrive_[i]);
+                if (i < heldTraction_.length
+                    && heldTraction_[i] != Vector3f(0.0f, 0.0f, 0.0f))
+                    w.addTorque(heldTraction_[i]);
+            }
     }
 
     /// Момент газа на каждое мотор-колесо. Базовая доля газа даёт
@@ -558,7 +590,7 @@ final class BuggyPhysics
                     t = copysign(cap, t);
                 const vec3 dir = wheelDriveSign[i]
                     * w.worldRotation.rotate(Vector3f(0.0f, 1.0f, 0.0f));
-                w.addTorque(dir * t);
+                heldDrive_[i] = dir * t;
             }
     }
 
@@ -596,7 +628,7 @@ final class BuggyPhysics
                         wheelSpinGainMargin * 2.0f * I / cast(float)dt);
                     float t = min(excess * gain, I * maxWheelAngularAccel);
                     const float dir = (spin < 0.0f) ? -1.0f : 1.0f;
-                    w.addTorque(axle * (-dir * t));
+                    heldTraction_[i] = axle * (-dir * t);
                 }
             }
     }
@@ -633,7 +665,12 @@ final class BuggyPhysics
             const float yawHeading = courseYaw(heading);
             const float yawTarget = atan2(
                 acrossCourse(toTarget), alongCourse(toTarget));
-            cmd = steerGain * (yawTarget - yawHeading);
+            const float alpha = atan2(sin(yawTarget - yawHeading),
+                cos(yawTarget - yawHeading));
+            const float omegaWant = 2.0f * v * sin(alpha)
+                / max(toTarget.length, 1.0f);
+            cmd = steerGain * alpha
+                + steerRateGain * (omegaWant - master.angularVelocity.z);
         }
         steerJoint_.targetYaw = clamp(cmd, -steerLimitRad, steerLimitRad);
     }
@@ -1770,6 +1807,13 @@ version (unittest)
             // не пересматривается (текущая ориентация не влияет).
             wheelDriveSign[i] = (dot(axleDir, frameRight) < 0.0f) ? -1.0f : 1.0f;
         }
+        heldDrive_.length = wheelBodies.length;
+        heldTraction_.length = wheelBodies.length;
+        foreach (ref v; heldDrive_)
+            v = Vector3f(0.0f, 0.0f, 0.0f);
+        foreach (ref v; heldTraction_)
+            v = Vector3f(0.0f, 0.0f, 0.0f);
+        controlAccum_ = 0.0;
     }
 }
 

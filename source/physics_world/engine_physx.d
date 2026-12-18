@@ -150,6 +150,14 @@ immutable Quaternionf carToPhysXQuat =
 immutable Quaternionf physXToCarQuat =
     Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
 
+/// Jolt сам держит целевой угол шарнира; PhysX требует подавать привод
+/// каждый физический шаг, иначе зажатая между тактами скорость уводит руль.
+void applySteerDrive(PhysSteerJoint joint)
+{
+    if (auto px = cast(PhysXJoint)joint)
+        px.driveToTarget();
+}
+
 private int roleCode(BodyRole role)
 {
     final switch (role)
@@ -409,9 +417,13 @@ private class PhysXJoint: PhysSteerJoint
     override void targetYaw(float yaw) @property
     {
         target_ = clamp(yaw, -limit_, limit_);
+    }
+
+    /// Привод к цели считается каждый физический шаг: цель угла меняется
+    /// редко, а удерживать её надо непрерывно.
+    void driveToTarget()
+    {
         const float error = target_ - yawNow();
-        // Jolt держит руль пружиной 4 Гц с моментом до 60 Нм; здесь тот же
-        // предел не сходился, пока усиление ошибки и момент не подняли.
         PhysXLib.instance().jointDrive(handle_, -error * 50.0f, 300.0f);
     }
     override float targetYaw() @property const { return target_; }
