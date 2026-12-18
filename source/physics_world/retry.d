@@ -7,11 +7,15 @@ import physics_world.physics : RunOutcome, baseThrottle;
 /// Газ в окне, когда машину учат выбираться из застоя.
 enum float gasThrottle = 1.0f;
 
+/// Если снимок - самый первый (t≈0), старее брать нечего. вместо этого
+/// разрешаем ещё две попытки старта с полным газом.
+enum uint startAttemptLimit = 3;
+
 /// Сходы, которые имеет смысл лечить откатом.
 bool retryable(RunOutcome why)
 {
     return why == RunOutcome.beamGround || why == RunOutcome.cabinGround
-        || why == RunOutcome.stalled;
+        || why == RunOutcome.stalled || why == RunOutcome.offCourse;
 }
 
 /// Что делает откат в своём окне.
@@ -51,6 +55,7 @@ struct RetryState
     private double lead_;
     private double cursor_;
     private bool first_;
+    private uint startAttempts_;
 
     /// Зафиксировать сход. Первый раз задаёт `T` и начало поиска снимка;
     /// повторный сход обновляет `T`, но поиск продолжает уходить старее.
@@ -66,6 +71,7 @@ struct RetryState
             failTime = now;
             cursor_ = now - lead_;
             first_ = true;
+            startAttempts_ = 0;
         }
         else
         {
@@ -93,7 +99,21 @@ struct RetryState
         const double snapTime = snap.time;
         releaseStart = first_ ? max(snapTime, failTime - lead_) : snapTime;
         releaseEnd = failTime + hold;
-        cursor_ = snapTime - 1e-6;
+        // Стартовый снимок - старее некуда. Сброс газа на старте глушит машину,
+        // поэтому вместо эскалации даём ещё несколько попыток с полным газом.
+        if (snapTime <= 0.05 && action == RetryAction.release)
+        {
+            if (startAttempts_ >= startAttemptLimit)
+            {
+                active = false;
+                return false;
+            }
+            ++startAttempts_;
+            action = RetryAction.gas;
+            cursor_ = 0.0;
+        }
+        else
+            cursor_ = snapTime - 1e-6;
         this.releaseStart = releaseStart;
         this.releaseEnd = releaseEnd;
         ++attempts;
@@ -129,6 +149,7 @@ struct RetryState
         lead_ = 0.0;
         cursor_ = 0.0;
         first_ = false;
+        startAttempts_ = 0;
     }
 }
 
@@ -139,7 +160,7 @@ unittest
     assert(retryable(RunOutcome.beamGround));
     assert(retryable(RunOutcome.cabinGround));
     assert(retryable(RunOutcome.stalled));
-    assert(!retryable(RunOutcome.offCourse));
+    assert(retryable(RunOutcome.offCourse));
     assert(!retryable(RunOutcome.frameBroke));
 
     struct Slot
@@ -178,8 +199,16 @@ unittest
     assert(r.select(history, snap, releaseStart, releaseEnd));
     assert(snap.value == 0);
     assert(releaseStart == 0.0 && releaseEnd == 14.0);
+    assert(r.action == RetryAction.gas, "старт лечится газом, а не его сбросом");
 
+    // Стартовый снимок повторяется ещё два раза, потом откат заканчивается.
     r.beginFailure(RunOutcome.beamGround, 14.0);
+    assert(r.select(history, snap, releaseStart, releaseEnd));
+    assert(snap.value == 0);
+    r.beginFailure(RunOutcome.beamGround, 15.0);
+    assert(r.select(history, snap, releaseStart, releaseEnd));
+    assert(snap.value == 0);
+    r.beginFailure(RunOutcome.beamGround, 16.0);
     assert(!r.select(history, snap, releaseStart, releaseEnd));
     assert(!r.active, "снимков старше нет - откат заканчивается");
 
