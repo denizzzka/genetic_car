@@ -390,8 +390,7 @@ class BuggyScene: Scene
                 freeview.setTargetSmooth(-carToScenePos(fakeFocus_));
             }
             else if (livePhysics !is null)
-                freeview.setTargetSmooth(-carToScenePos(
-                    livePhysics.worldFocus + vec3(0, 0, visualLift())));
+                freeview.setTargetSmooth(-carToScenePos(livePhysics.worldFocus));
         }
 
         const bool hHeld = eventManager.keyPressed[KEY_H];
@@ -704,8 +703,7 @@ class BuggyScene: Scene
         // позиции — за это время машина уезжает по экрану в одну сторону,
         // а террайн (окно уже перецентрировано) выглядит «едущим » в другую.
         if (freeview !is null)
-            freeview.setTarget(-carToScenePos(
-                livePhysics.worldFocus + vec3(0, 0, visualLift())));
+            freeview.setTarget(-carToScenePos(livePhysics.worldFocus));
 
         // По одному цилиндру на каждую физическую балку каркаса: порядок
         // совпадает с BeamState[] из beamStates() (по Frame.beams).
@@ -897,28 +895,16 @@ class BuggyScene: Scene
         liveCabIdx_ = size_t.max;
     }
 
-    /// PhysX едет по плоской плоскости, а рельеф рисуется неровным: без
-    /// подъёма машины на отметку рельефа колёса выглядят зарытыми в грунт.
-    private float visualLift()
-    {
-        import physics_world.engineselect : selectedEngine, PhysicsEngine;
-        if (selectedEngine != PhysicsEngine.physx || livePhysics is null)
-            return 0.0f;
-        const float h = sharedTerrain().heightAt(livePhysics.cockpitState.position);
-        return h + 0.05f;
-    }
-
     private void updateLiveCar()
     {
         if (livePhysics is null)
             return;
 
-        const float lift = visualLift();
         const beams = livePhysics.beamStates();
         foreach (i, s; beams)
             if (i < liveCar.length)
             {
-                liveCar[i].position = s.position + vec3(0, 0, lift);
+                liveCar[i].position = s.position;
                 liveCar[i].rotation = s.orientation;
             }
 
@@ -928,7 +914,7 @@ class BuggyScene: Scene
             const size_t idx = beams.length + i;
             if (idx < liveCar.length)
             {
-                liveCar[idx].position = s.position + vec3(0, 0, lift);
+                liveCar[idx].position = s.position;
                 liveCar[idx].rotation = s.orientation;
             }
         }
@@ -938,7 +924,7 @@ class BuggyScene: Scene
         if (cabIdx < liveCar.length)
         {
             const BodyState c = livePhysics.cockpitState;
-            liveCar[cabIdx].position = c.position + vec3(0, 0, lift);
+            liveCar[cabIdx].position = c.position;
             liveCar[cabIdx].rotation = c.orientation;
         }
 
@@ -1044,9 +1030,8 @@ class BuggyScene: Scene
         {
             if (i >= liveEphemeral.length)
                 break;
-            const float lift = visualLift();
-            const a = livePhysics.framePointWorld(ends[0]) + vec3(0, 0, lift);
-            const c = livePhysics.framePointWorld(ends[1]) + vec3(0, 0, lift);
+            const a = livePhysics.framePointWorld(ends[0]);
+            const c = livePhysics.framePointWorld(ends[1]);
             placeBeam(liveEphemeral[i], a, c, ephVisRadius);
         }
     }
