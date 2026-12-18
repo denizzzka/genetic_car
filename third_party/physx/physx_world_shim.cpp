@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "PxPhysicsAPI.h"
+#include "cooking/PxCooking.h"
 #include "extensions/PxRevoluteJoint.h"
 #include "extensions/PxSimpleFactory.h"
 #include "cudamanager/PxCudaContext.h"
@@ -35,6 +36,7 @@ int gInteractions[roles][roles];
 struct Shape
 {
     std::vector<PxShape*> shapes;
+    PxTriangleMesh* mesh = nullptr;
 };
 
 struct BodyGravity
@@ -184,15 +186,13 @@ extern "C" void* pxw_world_create(float gravity)
     return w;
 }
 
-extern "C" void pxw_world_set_ground(void* handle, const float* pos,
-    const float* quat)
+extern "C" void pxw_world_set_ground_enabled(void* handle, int on)
 {
     World* w = static_cast<World*>(handle);
     if (!w || !w->ground)
         return;
-    w->ground->setGlobalPose(PxTransform(
-        PxVec3(pos[0], pos[1], pos[2]),
-        PxQuat(quat[0], quat[1], quat[2], quat[3])));
+    const float y = on ? -0.55f : -1000.0f;
+    w->ground->setGlobalPose(PxTransform(PxVec3(0.0f, y, 0.0f)));
 }
 
 extern "C" void pxw_world_step(void* handle, float dt)
@@ -301,6 +301,57 @@ extern "C" void* pxw_shape_tube(float outerRadius, float innerRadius, float heig
     return s;
 }
 
+// Высоты приходят как [forward·dims + right]. Локальные оси меша: X вправо,
+// Z вперёд, Y вверх. Обход витков задаёт нормаль вверх - иначе PhysX не видит
+// поверхность сверху и колёса проваливаются.
+extern "C" void* pxw_shape_heightfield(const float* heights, unsigned dims,
+    float cell)
+{
+    if (!gPhysics || !heights || dims < 2)
+        return nullptr;
+    const size_t count = static_cast<size_t>(dims) * dims;
+    PxVec3* points = new PxVec3[count];
+    for (unsigned f = 0; f < dims; ++f)
+        for (unsigned r = 0; r < dims; ++r)
+            points[static_cast<size_t>(f) * dims + r] = PxVec3(
+                static_cast<float>(r) * cell, heights[static_cast<size_t>(f) * dims + r],
+                static_cast<float>(f) * cell);
+    const size_t triCount = static_cast<size_t>(dims - 1) * (dims - 1) * 2;
+    PxU32* triangles = new PxU32[triCount * 3];
+    size_t k = 0;
+    for (unsigned f = 0; f + 1 < dims; ++f)
+        for (unsigned r = 0; r + 1 < dims; ++r)
+        {
+            const PxU32 a = static_cast<PxU32>(f * dims + r);
+            const PxU32 b = a + 1;
+            const PxU32 c = static_cast<PxU32>((f + 1) * dims + r);
+            const PxU32 d = c + 1;
+            triangles[k++] = a; triangles[k++] = c; triangles[k++] = d;
+            triangles[k++] = a; triangles[k++] = d; triangles[k++] = b;
+        }
+    PxTriangleMeshDesc desc;
+    desc.setToDefault();
+    desc.points.data = points;
+    desc.points.count = count;
+    desc.points.stride = sizeof(PxVec3);
+    desc.triangles.data = triangles;
+    desc.triangles.count = triCount;
+    desc.triangles.stride = 3 * sizeof(PxU32);
+    PxTolerancesScale scale;
+    PxCookingParams params(scale);
+    PxTriangleMesh* mesh = PxCreateTriangleMesh(params, desc,
+        gPhysics->getPhysicsInsertionCallback());
+    delete[] points;
+    delete[] triangles;
+    if (!mesh)
+        return nullptr;
+    Shape* s = new Shape();
+    s->mesh = mesh;
+    s->shapes.push_back(gPhysics->createShape(PxTriangleMeshGeometry(mesh),
+        *createPhysicsMaterial()));
+    return s;
+}
+
 extern "C" void pxw_shape_destroy(void* handle)
 {
     Shape* s = static_cast<Shape*>(handle);
@@ -308,6 +359,8 @@ extern "C" void pxw_shape_destroy(void* handle)
         return;
     for (PxShape* shape: s->shapes)
         shape->release();
+    if (s->mesh)
+        s->mesh->release();
     delete s;
 }
 
@@ -338,7 +391,7 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
     }
     // Опора уже задана plane в world_create; второй огромный box
     // только мешает контактам колёс.
-    const bool skipGround = role == 0;
+    const bool skipGround = role == 0 && !s->mesh;
     for (PxShape* shape: s->shapes)
     {
         if (skipGround)

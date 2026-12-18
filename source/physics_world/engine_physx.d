@@ -9,9 +9,10 @@
 module physics_world.engine_physx;
 
 import core.sys.posix.dlfcn : dlopen, dlsym, RTLD_NOW;
+import std.math : lround;
 import std.string : toStringz;
 
-import dlib.math.quaternion : Quaternionf, rotationBetween;
+import dlib.math.quaternion : Quaternionf;
 import dlib.math.utils : clamp;
 import dlib.math.vector : Vector3f, vec3;
 
@@ -22,9 +23,9 @@ extern(C) alias WorldCreateFn = void* function(float);
 extern(C) alias WorldStepFn = void function(void*, float);
 extern(C) alias WorldContactsFn = uint function(void*, void**, uint);
 extern(C) alias WorldDestroyFn = void function(void*);
-extern(C) alias WorldSetGroundFn = void function(void*, const(float)*,
-    const(float)*);
+extern(C) alias WorldSetGroundEnabledFn = void function(void*, int);
 extern(C) alias ShapeFn = void* function(float, float, float);
+extern(C) alias HeightFieldFn = void* function(const(float)*, uint, float);
 extern(C) alias ShapeDestroyFn = void function(void*);
 extern(C) alias BodyCreateFn = void* function(void*, void*, float, int, int,
     const(float)*, const(float)*);
@@ -57,10 +58,11 @@ private struct PhysXLib
     WorldStepFn worldStep;
     WorldContactsFn worldContacts;
     WorldDestroyFn worldDestroy;
-    WorldSetGroundFn setGround;
+    WorldSetGroundEnabledFn setGroundEnabled;
     ShapeFn shapeBox;
     ShapeFn shapeCylinder;
     ShapeFn shapeTube;
+    HeightFieldFn shapeHeightField;
     ShapeDestroyFn shapeDestroy;
     BodyCreateFn bodyCreate;
     BodyDestroyFn bodyDestroy;
@@ -99,11 +101,13 @@ private struct PhysXLib
         lib_.worldStep = cast(WorldStepFn) sym(lib_.handle, "pxw_world_step");
         lib_.worldContacts = cast(WorldContactsFn) sym(lib_.handle, "pxw_world_contacts");
         lib_.worldDestroy = cast(WorldDestroyFn) sym(lib_.handle, "pxw_world_destroy");
-        lib_.setGround = cast(WorldSetGroundFn) sym(lib_.handle,
-            "pxw_world_set_ground");
+        lib_.setGroundEnabled = cast(WorldSetGroundEnabledFn) sym(lib_.handle,
+            "pxw_world_set_ground_enabled");
         lib_.shapeBox = cast(ShapeFn) sym(lib_.handle, "pxw_shape_box");
         lib_.shapeCylinder = cast(ShapeFn) sym(lib_.handle, "pxw_shape_cylinder");
         lib_.shapeTube = cast(ShapeFn) sym(lib_.handle, "pxw_shape_tube");
+        lib_.shapeHeightField = cast(HeightFieldFn) sym(lib_.handle,
+            "pxw_shape_heightfield");
         lib_.shapeDestroy = cast(ShapeDestroyFn) sym(lib_.handle, "pxw_shape_destroy");
         lib_.bodyCreate = cast(BodyCreateFn) sym(lib_.handle, "pxw_body_create");
         lib_.bodyDestroy = cast(BodyDestroyFn) sym(lib_.handle, "pxw_body_destroy");
@@ -140,22 +144,8 @@ private struct PhysXLib
 
 immutable Quaternionf carToPhysXQuat =
     Quaternionf(-0.70710678f, 0.0f, 0.0f, 0.70710678f);
-
-/// Локально-касательная плоскость рельефа: большой ящик с наклонённой
-/// верхней гранью даёт высоту и наклон без настоящей сетки высот.
-void setPhysXGround(PhysWorld world, const vec3 carPoint, const vec3 carNormal)
-{
-    auto w = cast(PhysXWorld) world;
-    if (w is null)
-        return;
-    Quaternionf q = rotationBetween(Vector3f(0, 1, 0),
-        w.toEngineDir(carNormal).normalized);
-    const vec3 ep = w.toEnginePos(carPoint) - q.rotate(vec3(0, 0.5f, 0));
-    float[3] fp = [ep.x, ep.y, ep.z];
-    float[4] fq = [q.x, q.y, q.z, q.w];
-    synchronized (w.lock_)
-        PhysXLib.instance().setGround(w.handle_, fp.ptr, fq.ptr);
-}
+immutable Quaternionf physXToCarQuat =
+    Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
 
 private int roleCode(BodyRole role)
 {
@@ -541,6 +531,7 @@ final class PhysXWorld: PhysWorld
 
     override PhysBody createFlatGround(float halfExtent, uint cells, float topZ)
     {
+        PhysXLib.instance().setGroundEnabled(handle_, 1);
         auto shape = boxShape(vec3(halfExtent, 0.05f, halfExtent));
         // Пол в C-слое уже лежит в y=0; тело создаётся статическим.
         return createBody(BodyRole.ground, BodyMotion.staticBody, shape, 0.0f);
@@ -549,12 +540,47 @@ final class PhysXWorld: PhysWorld
     override PhysBody createHeightfieldGround(const float[] heights, uint dims,
         float cell, const vec3 origin)
     {
-        // Прототип: неровности рельефа пока аппроксимируются средней высотой.
-        float sum;
-        foreach (h; heights)
-            sum += h;
-        const float avg = heights.length ? sum / heights.length : 0.0f;
-        return createFlatGround(dims * cell * 0.5f, dims, avg);
+        auto shape = new PhysXShape(PhysXLib.instance().shapeHeightField(
+            heights.ptr, dims, cell));
+        shapes_ ~= shape;
+        auto body = createBody(BodyRole.ground, BodyMotion.staticBody, shape, 0.0f);
+        // Меш построен в осях движка: поворот каркаса его перекосил бы.
+        body.worldTransform(origin, physXToCarQuat);
+        PhysXLib.instance().setGroundEnabled(handle_, 0);
+
+        // Новое окно может оказаться выше машины: mesh не выталкивает тела,
+        // уже оказавшиеся под поверхностью, поэтому поднимаем их над ней.
+        vec3 focus;
+        bool haveFocus;
+        float lowest = float.max;
+        foreach (b; bodies_)
+        {
+            if (b.role == BodyRole.master)
+            {
+                focus = b.worldPosition;
+                haveFocus = true;
+            }
+            if (b.role == BodyRole.wheel)
+                lowest = lowest < b.worldPosition.z - 0.3f
+                    ? lowest : b.worldPosition.z - 0.3f;
+        }
+        if (haveFocus && lowest < float.max)
+        {
+            const int r = cast(int)lround((focus.x - origin.x) / cell);
+            const int f = cast(int)lround((origin.y - focus.y) / cell);
+            if (r >= 0 && r < dims && f >= 0 && f < dims)
+            {
+                const float h = heights[cast(size_t)f * dims + r];
+                if (lowest < h - 0.01f)
+                {
+                    const float dy = h - lowest + 0.01f;
+                    foreach (b; bodies_)
+                        if (b.motion_ == BodyMotion.dynamicBody)
+                            b.setWorldPosition(b.worldPosition + vec3(0, 0, dy));
+                }
+            }
+        }
+        return body;
     }
 
     override PhysBody createBody(BodyRole role, BodyMotion motion,

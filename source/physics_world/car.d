@@ -514,7 +514,6 @@ final class BuggyPhysics
         applyDrive(throttle);
         applyWheelSpinGovernor(dt);
         applySteer();
-        updatePhysXGround();
         world.step(dt);
         elapsed_ += dt;
         syncBodies();
@@ -523,26 +522,6 @@ final class BuggyPhysics
         updateStall(dt);
         if (terrainWorld_ !is null && master !is null)
             terrainWorld_.updateAround(master.worldPosition);
-    }
-
-    /// PhysX не имеет рабочего heightfield-контакта, поэтому под машину
-    /// подставляем касательную плоскость с высотой и наклоном рельефа в точке
-    /// master. Остальные движки свою землю не двигают.
-    private void updatePhysXGround()
-    {
-        import physics_world.engineselect : selectedEngine, PhysicsEngine;
-        import physics_world.engine_physx : setPhysXGround;
-        if (selectedEngine != PhysicsEngine.physx || terrain_ is null
-            || master is null)
-            return;
-        const vec3 p = master.worldPosition;
-        enum float eps = 0.5f;
-        const float h = terrain_.heightAt(p);
-        const float hx = terrain_.heightAt(p + vec3(eps, 0.0f, 0.0f));
-        const float hy = terrain_.heightAt(p + vec3(0.0f, eps, 0.0f));
-        const vec3 normal = vec3(-(hx - h) / eps, -(hy - h) / eps, 1.0f)
-            .normalized;
-        setPhysXGround(world, vec3(p.x, p.y, h), normal);
     }
 
     /// Момент газа на каждое мотор-колесо. Базовая доля газа даёт
