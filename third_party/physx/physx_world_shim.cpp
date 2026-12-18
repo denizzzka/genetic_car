@@ -1,5 +1,6 @@
 // extern "C" слой PhysX 5 GPU для контракта PhysWorld.
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -15,6 +16,7 @@ namespace {
 
 PxFoundation* gFoundation = nullptr;
 PxPhysics* gPhysics = nullptr;
+PxMaterial* gMaterial = nullptr;
 PxDefaultCpuDispatcher* gDispatcher = nullptr;
 PxCudaContextManager* gCudaManager = nullptr;
 PxDefaultAllocator gAllocator;
@@ -25,9 +27,12 @@ float gFriction = 2.9f;
 
 PxMaterial* createPhysicsMaterial()
 {
-    PxMaterial* m = gPhysics->createMaterial(gFriction, gFriction, 0.1f);
-    m->setFrictionCombineMode(PxCombineMode::eMAX);
-    return m;
+    if (!gMaterial)
+    {
+        gMaterial = gPhysics->createMaterial(gFriction, gFriction, 0.1f);
+        gMaterial->setFrictionCombineMode(PxCombineMode::eMAX);
+    }
+    return gMaterial;
 }
 
 enum { roles = 6, maxContacts = 2048 };
@@ -36,7 +41,7 @@ int gInteractions[roles][roles];
 struct Shape
 {
     std::vector<PxShape*> shapes;
-    PxTriangleMesh* mesh = nullptr;
+    PxHeightField* heightField = nullptr;
 };
 
 struct BodyGravity
@@ -161,10 +166,13 @@ extern "C" void* pxw_world_create(float gravity)
     desc.gravity = PxVec3(0.0f, -gravity, 0.0f);
     desc.cpuDispatcher = gDispatcher;
     desc.filterShader = filterShader;
-    desc.cudaContextManager = gCudaManager;
-    desc.flags |= PxSceneFlag::eENABLE_GPU_DYNAMICS;
+    if (std::getenv("PX_GPU"))
+    {
+        desc.cudaContextManager = gCudaManager;
+        desc.flags |= PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.broadPhaseType = PxBroadPhaseType::eGPU;
+    }
     desc.flags |= PxSceneFlag::eDISABLE_SLEEPING;
-    desc.broadPhaseType = PxBroadPhaseType::eGPU;
     PxScene* scene = gPhysics->createScene(desc);
     if (!scene)
     {
@@ -243,7 +251,6 @@ extern "C" void pxw_world_destroy(void* handle)
     PxSimulationEventCallback* cb = w->scene->getSimulationEventCallback();
     w->scene->setSimulationEventCallback(nullptr);
     delete cb;
-    PX_RELEASE(w->material);
     PX_RELEASE(w->scene);
     delete w;
 }
@@ -301,53 +308,43 @@ extern "C" void* pxw_shape_tube(float outerRadius, float innerRadius, float heig
     return s;
 }
 
-// Высоты приходят как [forward·dims + right]. Локальные оси меша: X вправо,
-// Z вперёд, Y вверх. Обход витков задаёт нормаль вверх - иначе PhysX не видит
-// поверхность сверху и колёса проваливаются.
+// Высоты приходят как [forward·dims + right]. У heightfield строка идёт по
+// локальному X (вправо), столбец по локальному Z (вперёд): транспонируем.
+// Нативный heightfield готовится почти мгновенно, в отличие от cooking
+// triangle mesh на 73 тыс. треугольников, и не тормозит смену поколений.
 extern "C" void* pxw_shape_heightfield(const float* heights, unsigned dims,
     float cell)
 {
     if (!gPhysics || !heights || dims < 2)
         return nullptr;
-    const size_t count = static_cast<size_t>(dims) * dims;
-    PxVec3* points = new PxVec3[count];
+    constexpr float heightScale = 0.001f;
+    PxHeightFieldSample* samples = new PxHeightFieldSample[dims * dims];
     for (unsigned f = 0; f < dims; ++f)
         for (unsigned r = 0; r < dims; ++r)
-            points[static_cast<size_t>(f) * dims + r] = PxVec3(
-                static_cast<float>(r) * cell, heights[static_cast<size_t>(f) * dims + r],
-                static_cast<float>(f) * cell);
-    const size_t triCount = static_cast<size_t>(dims - 1) * (dims - 1) * 2;
-    PxU32* triangles = new PxU32[triCount * 3];
-    size_t k = 0;
-    for (unsigned f = 0; f + 1 < dims; ++f)
-        for (unsigned r = 0; r + 1 < dims; ++r)
         {
-            const PxU32 a = static_cast<PxU32>(f * dims + r);
-            const PxU32 b = a + 1;
-            const PxU32 c = static_cast<PxU32>((f + 1) * dims + r);
-            const PxU32 d = c + 1;
-            triangles[k++] = a; triangles[k++] = c; triangles[k++] = d;
-            triangles[k++] = a; triangles[k++] = d; triangles[k++] = b;
+            PxHeightFieldSample& sample = samples[r * dims + f];
+            sample.height = static_cast<PxI16>(std::lround(
+                heights[f * dims + r] / heightScale));
+            sample.materialIndex0 = 0;
+            sample.materialIndex1 = 0;
+            sample.clearTessFlag();
         }
-    PxTriangleMeshDesc desc;
+    PxHeightFieldDesc desc;
     desc.setToDefault();
-    desc.points.data = points;
-    desc.points.count = count;
-    desc.points.stride = sizeof(PxVec3);
-    desc.triangles.data = triangles;
-    desc.triangles.count = triCount;
-    desc.triangles.stride = 3 * sizeof(PxU32);
-    PxTolerancesScale scale;
-    PxCookingParams params(scale);
-    PxTriangleMesh* mesh = PxCreateTriangleMesh(params, desc,
+    desc.nbRows = dims;
+    desc.nbColumns = dims;
+    desc.format = PxHeightFieldFormat::eS16_TM;
+    desc.samples.data = samples;
+    desc.samples.stride = sizeof(PxHeightFieldSample);
+    PxHeightField* hf = PxCreateHeightField(desc,
         gPhysics->getPhysicsInsertionCallback());
-    delete[] points;
-    delete[] triangles;
-    if (!mesh)
+    delete[] samples;
+    if (!hf)
         return nullptr;
     Shape* s = new Shape();
-    s->mesh = mesh;
-    s->shapes.push_back(gPhysics->createShape(PxTriangleMeshGeometry(mesh),
+    s->heightField = hf;
+    s->shapes.push_back(gPhysics->createShape(
+        PxHeightFieldGeometry(hf, PxMeshGeometryFlags(), heightScale, cell, cell),
         *createPhysicsMaterial()));
     return s;
 }
@@ -357,10 +354,9 @@ extern "C" void pxw_shape_destroy(void* handle)
     Shape* s = static_cast<Shape*>(handle);
     if (!s)
         return;
-    for (PxShape* shape: s->shapes)
-        shape->release();
-    if (s->mesh)
-        s->mesh->release();
+    // Формы уже освобождены вместе с телом (actor->release()).
+    if (s->heightField)
+        s->heightField->release();
     delete s;
 }
 
@@ -391,7 +387,7 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
     }
     // Опора уже задана plane в world_create; второй огромный box
     // только мешает контактам колёс.
-    const bool skipGround = role == 0 && !s->mesh;
+    const bool skipGround = role == 0 && !s->heightField;
     for (PxShape* shape: s->shapes)
     {
         if (skipGround)

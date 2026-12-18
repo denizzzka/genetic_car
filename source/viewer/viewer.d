@@ -205,7 +205,9 @@ class BuggyScene: Scene
         eventManager.trackUpDownState = true;
         rnd = Random(42);
         // Гибридная оценка: статический гейт + 2 минуты физического заезда.
-        evolutionConfig.simulateSeconds = 120.0;
+        // Окно заезда в демо короче полного: 120 с на 100 особей делали
+        // кнопку G похожей на зависшую (~40 мин на PhysX до оптимизаций).
+        evolutionConfig.simulateSeconds = 15.0;
         liveRunSeconds = evolutionConfig.simulateSeconds;
         // Виден ли ход заездов в stdout (по особам и поколениям).
         evolutionConfig.logPhysics = true;
