@@ -23,7 +23,10 @@ import physics_world.engine_physx;
 
 /// Выбранный движок. Читается после `selectEngine`; до него — `jolt`: Jolt
 /// выбран движком по умолчанию.
+version (unittest)
 private __gshared PhysicsEngine selected_ = PhysicsEngine.jolt;
+else
+private __gshared PhysicsEngine selected_ = PhysicsEngine.physx;
 
 /// Движок назвали в командной строке — тогда своё мнение не навязываем.
 private __gshared bool chosen_;
@@ -97,8 +100,7 @@ string[] selectEngine(string[] args)
 }
 
 /**
- * Движок по умолчанию - jolt; headless переключается на Newton. PhysX 5 GPU
- * доступен явным `--engine physx`, но его контракт PhysWorld ещё не готов.
+ * Движок по умолчанию - PhysX 5 GPU; остальные доступны явным `--engine`.
  */
 void defaultEngine(PhysicsEngine e)
 {

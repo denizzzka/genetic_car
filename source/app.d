@@ -298,7 +298,7 @@ void main(string[] args)
         return;
     }
     if (args.canFind("-headless") || args.canFind("--headless"))
-        defaultEngine(PhysicsEngine.newton);
+        defaultEngine(PhysicsEngine.physx);
     if (args.canFind("-viab"))
     {
         import genetics.chromosome : Chromosome, mutated;
