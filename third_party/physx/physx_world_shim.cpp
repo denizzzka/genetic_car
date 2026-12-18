@@ -19,6 +19,14 @@ PxDefaultAllocator gAllocator;
 PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
+float gFriction = 2.5f;
+
+PxMaterial* createPhysicsMaterial()
+{
+    PxMaterial* m = gPhysics->createMaterial(gFriction, gFriction, 0.1f);
+    m->setFrictionCombineMode(PxCombineMode::eMAX);
+    return m;
+}
 
 enum { roles = 6, maxContacts = 2048 };
 int gInteractions[roles][roles];
@@ -158,11 +166,11 @@ extern "C" void* pxw_world_create(float gravity)
     }
     World* w = new World();
     w->scene = scene;
-    w->material = gPhysics->createMaterial(0.6f, 0.5f, 0.1f);
+    w->material = createPhysicsMaterial();
     scene->setSimulationEventCallback(new ContactListener());
     static_cast<ContactListener*>(scene->getSimulationEventCallback())->world = w;
     PxRigidStatic* ground = PxCreatePlane(*gPhysics,
-        PxPlane(0.0f, 1.0f, 0.0f, 0.0f), *w->material);
+        PxPlane(0.0f, 1.0f, 0.0f, 0.05f), *w->material);
     scene->addActor(*ground);
     return w;
 }
@@ -224,7 +232,7 @@ extern "C" void* pxw_shape_box(float hx, float hy, float hz)
 {
     Shape* s = new Shape();
     s->shapes.push_back(gPhysics->createShape(PxBoxGeometry(hx, hy, hz),
-        *gPhysics->createMaterial(0.6f, 0.5f, 0.1f)));
+        *createPhysicsMaterial()));
     return s;
 }
 
@@ -244,7 +252,7 @@ extern "C" void* pxw_shape_cylinder(float radius1, float radius2, float height)
             PxQuat(angle, PxVec3(0.0f, 1.0f, 0.0f)));
         PxShape* part = gPhysics->createShape(
             PxBoxGeometry(half, height * 0.5f, tangent),
-            *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
+            *createPhysicsMaterial());
         part->setLocalPose(pose);
         s->shapes.push_back(part);
     }
@@ -266,7 +274,7 @@ extern "C" void* pxw_shape_tube(float outerRadius, float innerRadius, float heig
             PxQuat(angle, PxVec3(0.0f, 1.0f, 0.0f)));
         PxShape* part = gPhysics->createShape(
             PxBoxGeometry(hr, height * 0.5f, ht),
-            *gPhysics->createMaterial(0.6f, 0.5f, 0.1f));
+            *createPhysicsMaterial());
         part->setLocalPose(pose);
         s->shapes.push_back(part);
     }
@@ -308,8 +316,13 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
         stub->setSimulationFilterData(data);
         actor->attachShape(*stub);
     }
+    // Опора уже задана plane в world_create; второй огромный box
+    // только мешает контактам колёс.
+    const bool skipGround = role == 0;
     for (PxShape* shape: s->shapes)
     {
+        if (skipGround)
+            continue;
         // Балки в Jolt - сенсоры: они не толкают тела. В PhysX триггеры с
         // GPU-шиной нестабильны, поэтому формы просто выводим из симуляции.
         if (role == 3)
