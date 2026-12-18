@@ -5,6 +5,7 @@
 
 #include "PxPhysicsAPI.h"
 #include "extensions/PxRevoluteJoint.h"
+#include "extensions/PxSimpleFactory.h"
 #include "cudamanager/PxCudaContext.h"
 
 using namespace physx;
@@ -19,7 +20,7 @@ PxDefaultAllocator gAllocator;
 PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
-float gFriction = 2.5f;
+float gFriction = 2.9f;
 
 PxMaterial* createPhysicsMaterial()
 {
@@ -46,6 +47,7 @@ struct World
 {
     PxScene* scene;
     PxMaterial* material;
+    PxRigidStatic* ground;
     std::vector<PxRigidActor*> contacts;
     std::vector<BodyGravity> gravities;
 };
@@ -172,10 +174,25 @@ extern "C" void* pxw_world_create(float gravity)
     w->material = createPhysicsMaterial();
     scene->setSimulationEventCallback(new ContactListener());
     static_cast<ContactListener*>(scene->getSimulationEventCallback())->world = w;
-    PxRigidStatic* ground = PxCreatePlane(*gPhysics,
-        PxPlane(0.0f, 1.0f, 0.0f, 0.05f), *w->material);
-    scene->addActor(*ground);
+    // Большой плоский ящик вместо бесконечной плоскости: его позу можно
+    // двигать под локальный наклон и высоту рельефа без пересоздания формы.
+    PxShape* groundShape = gPhysics->createShape(
+        PxBoxGeometry(500.0f, 0.5f, 500.0f), *w->material);
+    w->ground = PxCreateStatic(*gPhysics,
+        PxTransform(PxVec3(0.0f, -0.55f, 0.0f)), *groundShape);
+    scene->addActor(*w->ground);
     return w;
+}
+
+extern "C" void pxw_world_set_ground(void* handle, const float* pos,
+    const float* quat)
+{
+    World* w = static_cast<World*>(handle);
+    if (!w || !w->ground)
+        return;
+    w->ground->setGlobalPose(PxTransform(
+        PxVec3(pos[0], pos[1], pos[2]),
+        PxQuat(quat[0], quat[1], quat[2], quat[3])));
 }
 
 extern "C" void pxw_world_step(void* handle, float dt)

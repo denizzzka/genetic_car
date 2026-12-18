@@ -11,7 +11,7 @@ module physics_world.engine_physx;
 import core.sys.posix.dlfcn : dlopen, dlsym, RTLD_NOW;
 import std.string : toStringz;
 
-import dlib.math.quaternion : Quaternionf;
+import dlib.math.quaternion : Quaternionf, rotationBetween;
 import dlib.math.utils : clamp;
 import dlib.math.vector : Vector3f, vec3;
 
@@ -22,6 +22,8 @@ extern(C) alias WorldCreateFn = void* function(float);
 extern(C) alias WorldStepFn = void function(void*, float);
 extern(C) alias WorldContactsFn = uint function(void*, void**, uint);
 extern(C) alias WorldDestroyFn = void function(void*);
+extern(C) alias WorldSetGroundFn = void function(void*, const(float)*,
+    const(float)*);
 extern(C) alias ShapeFn = void* function(float, float, float);
 extern(C) alias ShapeDestroyFn = void function(void*);
 extern(C) alias BodyCreateFn = void* function(void*, void*, float, int, int,
@@ -55,6 +57,7 @@ private struct PhysXLib
     WorldStepFn worldStep;
     WorldContactsFn worldContacts;
     WorldDestroyFn worldDestroy;
+    WorldSetGroundFn setGround;
     ShapeFn shapeBox;
     ShapeFn shapeCylinder;
     ShapeFn shapeTube;
@@ -96,6 +99,8 @@ private struct PhysXLib
         lib_.worldStep = cast(WorldStepFn) sym(lib_.handle, "pxw_world_step");
         lib_.worldContacts = cast(WorldContactsFn) sym(lib_.handle, "pxw_world_contacts");
         lib_.worldDestroy = cast(WorldDestroyFn) sym(lib_.handle, "pxw_world_destroy");
+        lib_.setGround = cast(WorldSetGroundFn) sym(lib_.handle,
+            "pxw_world_set_ground");
         lib_.shapeBox = cast(ShapeFn) sym(lib_.handle, "pxw_shape_box");
         lib_.shapeCylinder = cast(ShapeFn) sym(lib_.handle, "pxw_shape_cylinder");
         lib_.shapeTube = cast(ShapeFn) sym(lib_.handle, "pxw_shape_tube");
@@ -135,6 +140,22 @@ private struct PhysXLib
 
 immutable Quaternionf carToPhysXQuat =
     Quaternionf(-0.70710678f, 0.0f, 0.0f, 0.70710678f);
+
+/// Локально-касательная плоскость рельефа: большой ящик с наклонённой
+/// верхней гранью даёт высоту и наклон без настоящей сетки высот.
+void setPhysXGround(PhysWorld world, const vec3 carPoint, const vec3 carNormal)
+{
+    auto w = cast(PhysXWorld) world;
+    if (w is null)
+        return;
+    Quaternionf q = rotationBetween(Vector3f(0, 1, 0),
+        w.toEngineDir(carNormal).normalized);
+    const vec3 ep = w.toEnginePos(carPoint) - q.rotate(vec3(0, 0.5f, 0));
+    float[3] fp = [ep.x, ep.y, ep.z];
+    float[4] fq = [q.x, q.y, q.z, q.w];
+    synchronized (w.lock_)
+        PhysXLib.instance().setGround(w.handle_, fp.ptr, fq.ptr);
+}
 
 private int roleCode(BodyRole role)
 {
