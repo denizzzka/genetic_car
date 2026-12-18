@@ -136,9 +136,11 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             {
                 farthest[i] = advance;
                 lastProgress[i] = time;
-                if (retries[i].succeeded(time))
-                    retries[i].reset();
             }
+            // Успех отката - это время без нового схода, а не новый рекорд
+            // дистанции: иначе активный откат висит, пока машина стоит.
+            if (retries[i].succeeded(time))
+                retries[i].reset();
             histories[i].capture(time, slot);
 
             if (time - lastProgress[i] <= stallSeconds)
