@@ -12,7 +12,7 @@ import physics_world.state : WorldSnapshot;
 struct History(T)
 {
     /// Как часто снимать, с.
-    double interval = 5.0;
+    double interval = 1.0;
 
     /// Сколько секунд истории хранить, с.
     double span = 30.0;
