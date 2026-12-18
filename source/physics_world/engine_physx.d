@@ -32,6 +32,7 @@ extern(C) alias BodyCreateFn = void* function(void*, void*, float, int, int,
 extern(C) alias BodyDestroyFn = void function(void*);
 extern(C) alias WorldForgetFn = void function(void*, void*);
 extern(C) alias BodyStateFn = void function(void*, float*, float*, float*, float*);
+extern(C) alias WorldStatesFn = void function(void*, void**, uint, float*);
 extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float)*,
     const(float)*, const(float)*);
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
@@ -68,6 +69,7 @@ private struct PhysXLib
     BodyDestroyFn bodyDestroy;
     WorldForgetFn worldForgetBody;
     BodyStateFn bodyState;
+    WorldStatesFn worldStates;
     BodySetStateFn bodySetState;
     BodyVectorFn bodyForce;
     BodyVectorFn bodyTorque;
@@ -114,6 +116,7 @@ private struct PhysXLib
         lib_.worldForgetBody = cast(WorldForgetFn) sym(lib_.handle,
             "pxw_world_forget_body");
         lib_.bodyState = cast(BodyStateFn) sym(lib_.handle, "pxw_body_state");
+        lib_.worldStates = cast(WorldStatesFn) sym(lib_.handle, "pxw_world_states");
         lib_.bodySetState = cast(BodySetStateFn) sym(lib_.handle, "pxw_body_set_state");
         lib_.bodyForce = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_force");
         lib_.bodyTorque = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_torque");
@@ -181,7 +184,7 @@ private class PhysXShape: PhysShape
     }
 }
 
-private final class PhysXBody: PhysBody
+final class PhysXBody: PhysBody
 {
     PhysXWorld world_;
     void* handle;
@@ -316,6 +319,17 @@ private final class PhysXBody: PhysBody
 
     override void syncPose() { push(); }
 
+    /// Кинематическая балка: вся поза и скорости одним вызовом в движок.
+    void setKinematicState(const vec3 carPos, const Quaternionf carRot,
+        Vector3f carVel, Vector3f carAngVel)
+    {
+        pos_ = carPos;
+        rot_ = carRot;
+        vel_ = carVel;
+        angvel_ = carAngVel;
+        push();
+    }
+
     private void push()
     {
         const Vector3f p = world_.toEnginePos(pos_);
@@ -339,6 +353,14 @@ private final class PhysXBody: PhysBody
         rot_ = world_.toCarRot(Quaternionf(s.quat[0], s.quat[1], s.quat[2], s.quat[3]));
         vel_ = world_.toCarDir(vec3(s.vel[0], s.vel[1], s.vel[2]));
         angvel_ = world_.toCarDir(vec3(s.angvel[0], s.angvel[1], s.angvel[2]));
+    }
+
+    private void pullFrom(const(float)* s)
+    {
+        pos_ = world_.toCarPos(vec3(s[0], s[1], s[2]));
+        rot_ = world_.toCarRot(Quaternionf(s[3], s[4], s[5], s[6]));
+        vel_ = world_.toCarDir(vec3(s[7], s[8], s[9]));
+        angvel_ = world_.toCarDir(vec3(s[10], s[11], s[12]));
     }
 
     private void pushSetup()
@@ -416,6 +438,8 @@ final class PhysXWorld: PhysWorld
     private ContactLog* log_;
     private bool disposed_;
     private Object lock_ = new Object();
+    private void*[] stateHandles_;
+    private float[] stateBuf_;
 
     this()
     {
@@ -444,8 +468,18 @@ final class PhysXWorld: PhysWorld
         {
         auto lib = PhysXLib.instance();
         lib.worldStep(handle_, cast(float)dt);
-        foreach (body; bodies_)
-            body.pull();
+        if (stateHandles_.length != bodies_.length)
+        {
+            stateHandles_ = new void*[bodies_.length];
+            stateBuf_ = new float[bodies_.length * 13];
+        }
+        // Тела пересоздаются при смене окна рельефа - обновляем указатели.
+        foreach (i, body; bodies_)
+            stateHandles_[i] = body.handle;
+        lib.worldStates(handle_, stateHandles_.ptr,
+            cast(uint)bodies_.length, stateBuf_.ptr);
+        foreach (i, body; bodies_)
+            body.pullFrom(stateBuf_.ptr + i * 13);
         void*[2048] found;
         const uint n = lib.worldContacts(handle_, found.ptr, cast(uint)found.length);
         log_.clear();

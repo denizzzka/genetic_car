@@ -1464,10 +1464,18 @@ version (unittest)
             const vec3 r = oTrue.rotate(beamLocal[i]);
             const vec3 pos = owner.worldPosition + r;
             const Quaternionf q = oTrue * beamLocalQuat[i];
-            b.worldTransform(pos, q);
-            b.syncPose();
-            b.velocity = owner.velocity + cross(owner.angularVelocity, r);
-            b.angularVelocity = owner.angularVelocity;
+            import physics_world.engine_physx : PhysXBody;
+            if (auto px = cast(PhysXBody)b)
+                px.setKinematicState(pos, q,
+                    owner.velocity + cross(owner.angularVelocity, r),
+                    owner.angularVelocity);
+            else
+            {
+                b.worldTransform(pos, q);
+                b.syncPose();
+                b.velocity = owner.velocity + cross(owner.angularVelocity, r);
+                b.angularVelocity = owner.angularVelocity;
+            }
         }
     }
 

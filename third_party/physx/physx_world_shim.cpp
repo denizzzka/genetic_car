@@ -476,6 +476,34 @@ extern "C" void pxw_body_destroy(void* handle)
         actor->release();
 }
 
+extern "C" void pxw_world_states(void* worldHandle, void** handles,
+    unsigned n, float* out)
+{
+    (void)worldHandle;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        PxRigidActor* actor = static_cast<PxRigidActor*>(handles[i]);
+        float* dst = out + static_cast<size_t>(i) * 13;
+        if (!actor)
+        {
+            for (int k = 0; k < 13; ++k) dst[k] = 0.0f;
+            continue;
+        }
+        const PxTransform p = actor->getGlobalPose();
+        dst[0] = p.p.x; dst[1] = p.p.y; dst[2] = p.p.z;
+        dst[3] = p.q.x; dst[4] = p.q.y; dst[5] = p.q.z; dst[6] = p.q.w;
+        dst[7] = dst[8] = dst[9] = 0.0f;
+        dst[10] = dst[11] = dst[12] = 0.0f;
+        if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
+        {
+            const PxVec3 v = body->getLinearVelocity();
+            const PxVec3 av = body->getAngularVelocity();
+            dst[7] = v.x; dst[8] = v.y; dst[9] = v.z;
+            dst[10] = av.x; dst[11] = av.y; dst[12] = av.z;
+        }
+    }
+}
+
 extern "C" void pxw_body_state(void* handle, float* pos, float* quat,
     float* vel, float* angvel)
 {
