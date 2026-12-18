@@ -423,8 +423,10 @@ private class PhysXJoint: PhysSteerJoint
     /// редко, а удерживать её надо непрерывно.
     void driveToTarget()
     {
+        // Jolt: пружина 4 Гц, момент до 60 Нм. 2π·4 - круговая частота
+        // той же пружины, переведённая в целевую скорость привода PhysX.
         const float error = target_ - yawNow();
-        PhysXLib.instance().jointDrive(handle_, -error * 50.0f, 300.0f);
+        PhysXLib.instance().jointDrive(handle_, -error * 25.13274f, 60.0f);
     }
     override float targetYaw() @property const { return target_; }
     override float yawNow() @property const

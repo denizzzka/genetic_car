@@ -23,16 +23,32 @@ PxDefaultAllocator gAllocator;
 PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
-float gFriction = 5.0f;
+// Материалы по ролям - те же значения, что Jolt берёт из Interaction.
+PxMaterial* gGroundMaterial = nullptr;
+PxMaterial* gWheelMaterial = nullptr;
+PxMaterial* gOtherMaterial = nullptr;
 
 PxMaterial* createPhysicsMaterial()
 {
     if (!gMaterial)
     {
-        gMaterial = gPhysics->createMaterial(gFriction, gFriction, 0.1f);
-        gMaterial->setFrictionCombineMode(PxCombineMode::eMAX);
+        // колесо-грунт: static 0.7, kinetic 0.55, restitution 0.05
+        gMaterial = gPhysics->createMaterial(0.7f, 0.55f, 0.05f);
+        gGroundMaterial = gMaterial;
+        gWheelMaterial = gPhysics->createMaterial(0.7f, 0.55f, 0.05f);
+        gOtherMaterial = gPhysics->createMaterial(0.9f, 0.9f, 0.0f);
+        gMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
+        gWheelMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
+        gOtherMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
     }
     return gMaterial;
+}
+
+PxMaterial* materialForRole(int role)
+{
+    createPhysicsMaterial();
+    return role == 0 ? gGroundMaterial
+        : role == 2 ? gWheelMaterial : gOtherMaterial;
 }
 
 enum { roles = 6, maxContacts = 2048 };
@@ -396,6 +412,8 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
         // GPU-шиной нестабильны, поэтому формы просто выводим из симуляции.
         if (role == 3)
             shape->setFlag(PxShapeFlag::eSIMULATION_SHAPE, false);
+        PxMaterial* mat = materialForRole(role);
+        shape->setMaterials(&mat, 1);
         PxFilterData data;
         data.word0 = static_cast<PxU32>(role);
         shape->setSimulationFilterData(data);
