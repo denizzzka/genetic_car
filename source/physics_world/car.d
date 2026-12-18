@@ -1802,6 +1802,13 @@ version (unittest)
 
             wheelBodies[i] = wheel;
             wheelNodes[i] = a.node;
+            if (a.kind != AnchorKind.motorWheel)
+            {
+                import physics_world.engineselect : selectedEngine, PhysicsEngine;
+                import physics_world.engine_physx : setPhysXPassiveWheel;
+                if (selectedEngine == PhysicsEngine.physx)
+                    setPhysXPassiveWheel(wheel);
+            }
             // Знак привода — на старте, по «генной» оси: все колёса тянут
             // особь к цели, независимо от разворота оси, и знак больше
             // не пересматривается (текущая ориентация не влияет).

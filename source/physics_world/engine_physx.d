@@ -37,6 +37,7 @@ extern(C) alias BodySetStateFn = void function(void*, const(float)*, const(float
     const(float)*, const(float)*);
 extern(C) alias BodyVectorFn = void function(void*, float, float, float);
 extern(C) alias BodyCollidableFn = void function(void*, int);
+extern(C) alias BodyPassiveFn = void function(void*);
 extern(C) alias BodySetupFn = void function(void*, void*, float, const(float)*,
     float, float, float, float, float, float);
 extern(C) alias JointCreateFn = void* function(void*, void*, const(float)*,
@@ -74,6 +75,7 @@ private struct PhysXLib
     BodyVectorFn bodyForce;
     BodyVectorFn bodyTorque;
     BodyCollidableFn bodyCollidable;
+    BodyPassiveFn bodySetPassive;
     BodySetupFn bodySetup;
     InteractionFn setInteraction;
     JointCreateFn jointCreate;
@@ -122,6 +124,8 @@ private struct PhysXLib
         lib_.bodyTorque = cast(BodyVectorFn) sym(lib_.handle, "pxw_body_torque");
         lib_.bodyCollidable = cast(BodyCollidableFn) sym(lib_.handle,
             "pxw_body_set_collidable");
+        lib_.bodySetPassive = cast(BodyPassiveFn) sym(lib_.handle,
+            "pxw_body_set_passive");
         lib_.bodySetup = cast(BodySetupFn) sym(lib_.handle, "pxw_body_setup");
         lib_.setInteraction = cast(InteractionFn) sym(lib_.handle, "pxw_set_interaction");
         lib_.jointCreate = cast(JointCreateFn) sym(lib_.handle, "pxw_joint_hinge");
@@ -152,6 +156,13 @@ immutable Quaternionf physXToCarQuat =
 
 /// Jolt сам держит целевой угол шарнира; PhysX требует подавать привод
 /// каждый физический шаг, иначе зажатая между тактами скорость уводит руль.
+/// Ведомое колесо: слабое сцепление, как у Jolt.
+void setPhysXPassiveWheel(PhysBody body)
+{
+    if (auto px = cast(PhysXBody)body)
+        PhysXLib.instance().bodySetPassive(px.handle);
+}
+
 void applySteerDrive(PhysSteerJoint joint)
 {
     if (auto px = cast(PhysXJoint)joint)

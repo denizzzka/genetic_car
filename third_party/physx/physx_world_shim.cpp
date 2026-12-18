@@ -27,6 +27,7 @@ bool gInitFailed = false;
 PxMaterial* gGroundMaterial = nullptr;
 PxMaterial* gWheelMaterial = nullptr;
 PxMaterial* gOtherMaterial = nullptr;
+PxMaterial* gPassiveMaterial = nullptr;
 
 PxMaterial* createPhysicsMaterial()
 {
@@ -36,10 +37,14 @@ PxMaterial* createPhysicsMaterial()
         gMaterial = gPhysics->createMaterial(0.7f, 0.55f, 0.05f);
         gGroundMaterial = gMaterial;
         gWheelMaterial = gPhysics->createMaterial(0.7f, 0.55f, 0.05f);
+        // Ведомые колёса в Jolt почти не крутятся - слабое сцепление.
+        // Ведомые колёса в Jolt крутятся слабо; 0.3 даёт тот же диапазон.
+        gPassiveMaterial = gPhysics->createMaterial(0.3f, 0.24f, 0.05f);
         gOtherMaterial = gPhysics->createMaterial(0.9f, 0.9f, 0.0f);
         gMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
         gWheelMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
         gOtherMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
+        gPassiveMaterial->setFrictionCombineMode(PxCombineMode::eAVERAGE);
     }
     return gMaterial;
 }
@@ -520,6 +525,19 @@ extern "C" void pxw_world_states(void* worldHandle, void** handles,
             dst[10] = av.x; dst[11] = av.y; dst[12] = av.z;
         }
     }
+}
+
+extern "C" void pxw_body_set_passive(void* handle)
+{
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (!actor)
+        return;
+    PxMaterial* mat = gPassiveMaterial ? gPassiveMaterial : gWheelMaterial;
+    const PxU32 n = actor->getNbShapes();
+    std::vector<PxShape*> shapes(n);
+    actor->getShapes(shapes.data(), n);
+    for (PxShape* shape: shapes)
+        shape->setMaterials(&mat, 1);
 }
 
 extern "C" void pxw_body_state(void* handle, float* pos, float* quat,
