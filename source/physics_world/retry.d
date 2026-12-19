@@ -2,6 +2,8 @@ module physics_world.retry;
 
 import std.algorithm : max, min;
 import std.math : abs;
+import std.process : environment;
+import std.stdio : writefln;
 
 import physics_world.physics : RunOutcome, baseThrottle;
 
@@ -34,6 +36,12 @@ enum double calmStableWindow = 0.5;
 
 /// Доля изменения скорости, всё ещё считаемая стабильной.
 enum double calmStableFraction = 0.1;
+
+/// PX_RETRY_LOG=1 печатает начало и конец замера distances и причины отказов.
+private bool retryLog() @property
+{
+    return environment.get("PX_RETRY_LOG", "0") == "1";
+}
 
 /// Первые метры маршрута - прямая дорога: сход там значит, что машина
 /// не едет, и откаты её не спасут. Повторы разрешаем только дальше.
@@ -131,17 +139,35 @@ struct RetryState
             {
                 calmStart_ = time;
                 calmProgress_ = progress;
+                if (retryLog)
+                    writefln("RETRY start t=%.2f progress=%.2f speed=%.2f",
+                        time, progress, speed);
             }
             return;
         }
 
         const double travelled = progress - calmProgress_;
         if (calmD3_ < 0.0 && time >= calmStart_ + 3.0)
+        {
             calmD3_ = travelled;
+            if (retryLog)
+                writefln("RETRY d3=%.2f t=%.2f progress=%.2f",
+                    travelled, time, progress);
+        }
         if (calmD5_ < 0.0 && time >= calmStart_ + 5.0)
+        {
             calmD5_ = travelled;
+            if (retryLog)
+                writefln("RETRY d5=%.2f t=%.2f progress=%.2f",
+                    travelled, time, progress);
+        }
         if (calmD10_ < 0.0 && time >= calmStart_ + 10.0)
+        {
             calmD10_ = travelled;
+            if (retryLog)
+                writefln("RETRY d10=%.2f t=%.2f progress=%.2f",
+                    travelled, time, progress);
+        }
     }
 
     bool calibrated() const @property
@@ -157,6 +183,10 @@ struct RetryState
     /// Зафиксировать сход и его прогресс: откат считается от этой точки.
     void beginFailure(RunOutcome why, double now, double progress)
     {
+        if (retryLog)
+            writefln("RETRY failure why=%s t=%.2f progress=%.2f calibrated=%s canRetry=%s",
+                cast(string) why, now, progress, calibrated(),
+                canRetry(progress));
         lastWhy = why;
         failProgress_ = progress;
         if (!active)
