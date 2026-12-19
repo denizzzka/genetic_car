@@ -949,7 +949,9 @@ class BuggyScene: Scene
             return;
         }
 
-        if (liveRetry.succeeded(livePhysics.time))
+        if (liveRetry.outOfTime(livePhysics.time) && tryLiveNoProgress())
+            return;
+        if (liveRetry.succeeded(livePhysics.routeArc))
         {
             writefln("live: откат удался, продолжаем с %.2f", livePhysics.time);
             liveRetry.reset();
@@ -957,20 +959,35 @@ class BuggyScene: Scene
     }
 
     /*
-     * Политика отката - в physics_world.retry: первая попытка отпускает газ
-     * у T-1, следующая берёт снимок старее и отпускает газ от него, пока
-     * есть снимки. Здесь только восстановление мира и вида.
+     * Политика отката - в physics_world.retry: успех - продвижение по маршруту,
+     * а не просто время без схода. Если его нет - импульс, раскачивание и
+     * более старый снимок. Здесь только восстановление мира и вида.
      */
     private bool tryLiveRetry(RunOutcome why)
     {
         liveRetry.beginFailure(why, livePhysics.time);
+        return applyLiveRetry(false);
+    }
+
+    private bool tryLiveNoProgress()
+    {
+        return applyLiveRetry(true);
+    }
+
+    private bool applyLiveRetry(bool noProgress)
+    {
         WorldSnapshot* snap;
         double releaseStart, releaseEnd;
-        if (!liveRetry.select(liveHistory, snap, releaseStart, releaseEnd))
+        const bool ok = noProgress
+            ? liveRetry.noProgress(liveHistory, snap, releaseStart,
+                releaseEnd, livePhysics.time)
+            : liveRetry.select(liveHistory, snap, releaseStart, releaseEnd);
+        if (!ok)
             return false;
 
         const double snapTime = snap.time;
         livePhysics.restoreState(*snap);
+        liveRetry.noteRestore(livePhysics.time, livePhysics.routeArc);
         if (routeVis !is null)
             routeVis.rewind(livePhysics.surfaceFocus);
         liveHistory.truncateAfter(snapTime);
@@ -980,8 +997,8 @@ class BuggyScene: Scene
         liveFailTime = 0.0;
         liveNoBlink_.length = 0;
 
-        writefln("live: откат %d после %s, снимок %.2f, газ 0 с %.2f до %.2f",
-            liveRetry.attempts, cast(string) why, snapTime, releaseStart,
+        writefln("live: откат %d, стратегия %s, снимок %.2f, газ с %.2f по %.2f",
+            liveRetry.attempts, liveRetry.action, snapTime, releaseStart,
             releaseEnd);
         return true;
     }

@@ -396,6 +396,19 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     FitnessHistory history;
     RetryState retry;
 
+    bool restoreFitness(FitnessSnapshot* snap)
+    {
+        physics.restoreState(snap.world);
+        route = snap.route.clone;
+        farthest = snap.farthest;
+        reachTime = snap.reachTime;
+        lateral = snap.lateral;
+        passedStart = snap.passedStart;
+        retry.noteRestore(physics.time, farthest);
+        history.truncateAfter(snap.time);
+        return true;
+    }
+
     while (physics.time < seconds)
     {
         physics.step(dt, retry.throttle(physics.time));
@@ -412,13 +425,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
                 double releaseStart, releaseEnd;
                 if (retry.select(history, snap, releaseStart, releaseEnd))
                 {
-                    physics.restoreState(snap.world);
-                    route = snap.route.clone;
-                    farthest = snap.farthest;
-                    reachTime = snap.reachTime;
-                    lateral = snap.lateral;
-                    passedStart = snap.passedStart;
-                    history.truncateAfter(snap.time);
+                    restoreFitness(snap);
                     continue;
                 }
             }
@@ -427,7 +434,21 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
             break;
         }
 
-        if (retry.succeeded(physics.time))
+        if (retry.outOfTime(physics.time))
+        {
+            FitnessSnapshot* snap;
+            double releaseStart, releaseEnd;
+            if (retry.noProgress(history, snap, releaseStart, releaseEnd, physics.time))
+            {
+                restoreFitness(snap);
+                continue;
+            }
+            history.clear();
+            r.why = RunOutcome.stalled;
+            break;
+        }
+
+        if (retry.succeeded(farthest))
             retry.reset();
 
         const focus = physics.wheelFocus();

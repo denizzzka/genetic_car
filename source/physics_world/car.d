@@ -1684,6 +1684,15 @@ version (unittest)
         return master.worldPosition;
     }
 
+    /// Абсолютная дуговая координата машины на маршруте, м. Используется как
+    /// мера прогресса при откатах: время одно, а машина может стоять на месте.
+    double routeArc() @property
+    {
+        if (master is null)
+            return 0.0;
+        return routeProgress(route_, wheelFocus(), 0.0);
+    }
+
     /// Направление «вверх» рамы в координатах каркаса: на старте — строго +Z.
     /// По нему `runFailure` судит о перевороте (крен/тангаж).
     vec3 bodyUp() @property
