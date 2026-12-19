@@ -71,8 +71,8 @@ final class RouteVisualizer
         material_.blendMode = Transparent;
 
         startMaterial_ = scene.addMaterial();
-        startMaterial_.baseColorFactor = Color4f(0.62f, 0.42f, 0.3f, 0.5f);
-        startMaterial_.emissionFactor = Color4f(0.12f, 0.07f, 0.04f, 0.3f);
+        startMaterial_.baseColorFactor = Color4f(0.8f, 0.1f, 0.1f, 0.15f);
+        startMaterial_.emissionFactor = Color4f(0.12f, 0.0f, 0.0f, 0.08f);
         startMaterial_.roughnessFactor = 0.6f;
         startMaterial_.metallicFactor = 0.0f;
         startMaterial_.blendMode = Transparent;
