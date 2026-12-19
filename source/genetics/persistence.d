@@ -454,3 +454,52 @@ unittest
     assert(!verifyByRegrow(saved, why), "чужой каркас не должен проходить проверку");
     assert(why.length, "причина расхождения должна быть заполнена");
 }
+
+unittest
+{
+    import std.file : exists, remove;
+    import std.random : Random;
+    import genetics.growth : develop;
+    import genetics.initial_data : startChromosome;
+    import genetics.selection : EvolutionConfig;
+    import genetics.generation : tryCreateViableMutant;
+
+    enum string path = "/tmp/opencode/buggy-lineage.gcar";
+    scope (exit)
+        if (exists(path))
+            remove(path);
+
+    auto original = startChromosome();
+    auto grown = develop(original);
+    assert(!grown.isNull);
+    saveBuggy(path, original, grown.get);
+    auto loaded = loadBuggy(path);
+
+    // Каркас из файла совпадает с выращенным из того же генома.
+    auto regrown = develop(loaded.chromosome);
+    assert(!regrown.isNull);
+    assert(frameFingerprint(regrown.get) == frameFingerprint(loaded.frame),
+        "каркас после загрузки отличается от выращенного");
+
+    // Линия потомков с одинаковым seed совпадает: загрузка не меняет эволюцию.
+    foreach (seed; [1u, 7u, 42u])
+    {
+        auto rndOriginal = Random(seed);
+        auto rndLoaded = Random(seed);
+        foreach (_; 0 .. 5)
+        {
+            auto childOriginal = tryCreateViableMutant(original,
+                EvolutionConfig.init, rndOriginal);
+            auto childLoaded = tryCreateViableMutant(loaded.chromosome,
+                EvolutionConfig.init, rndLoaded);
+            assert(childOriginal.frame.isNull == childLoaded.frame.isNull,
+                "потомок после загрузки иначе вырастает");
+            if (!childLoaded.frame.isNull)
+                assert(frameFingerprint(childOriginal.frame.get)
+                    == frameFingerprint(childLoaded.frame.get),
+                    "потомок после загрузки отличается каркасом");
+            original = childOriginal.chromosome;
+            loaded.chromosome = childLoaded.chromosome;
+        }
+    }
+}
