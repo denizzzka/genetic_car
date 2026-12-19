@@ -104,8 +104,8 @@ private void runHeadless(const HeadlessOptions opt)
     {
         auto saved = loadBuggy(opt.loadBuggyPath);
         string why;
-        if (!verifyByRegrow(saved, why))
-            writefln("внимание: сохранённый каркас не совпал с выращенным: %s", why);
+        enforce(verifyByRegrow(saved, why),
+            "сохранённый каркас не совпал с выращенным из генома: " ~ why);
         seeds[0] = saved.chromosome;
         writefln("багги загружен: %s", opt.loadBuggyPath);
     }

@@ -436,3 +436,21 @@ unittest
     write(path, raw);
     assertThrown!Exception(loadBuggy(path));
 }
+
+unittest
+{
+    import genetics.growth : develop;
+    import genetics.initial_data : startChromosome;
+
+    auto chromosome = startChromosome();
+    auto grown = develop(chromosome);
+    assert(!grown.isNull);
+    Frame other = grown.get;
+    other.motorPower *= 2.0f;
+
+    SavedBuggy saved = SavedBuggy(chromosome, other,
+        growthGrammarVersion, frameFingerprint(other));
+    string why;
+    assert(!verifyByRegrow(saved, why), "чужой каркас не должен проходить проверку");
+    assert(why.length, "причина расхождения должна быть заполнена");
+}

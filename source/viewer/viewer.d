@@ -386,8 +386,8 @@ class BuggyScene: Scene
     {
         auto saved = loadBuggy(buggyFilePath);
         string why;
-        if (!verifyByRegrow(saved, why))
-            writefln("внимание: сохранённый каркас не совпал с выращенным: %s", why);
+        enforce(verifyByRegrow(saved, why),
+            "сохранённый каркас не совпал с выращенным из генома: " ~ why);
 
         Individual loaded;
         loaded.chromosome = saved.chromosome;
