@@ -7,6 +7,12 @@ import physics_world.physics : RunOutcome, baseThrottle;
 /// Газ в окне, когда машину учат выбираться из застоя.
 enum float gasThrottle = 1.0f;
 
+/// Короткий толчок перед возвратом к базовому газу.
+enum double impulseSeconds = 0.5;
+
+/// Полпериода раскачивания: полный газ, потом задний ход.
+enum double rockSeconds = 0.8;
+
 /// Если снимок - самый первый (t≈0), старее брать нечего. вместо этого
 /// разрешаем ещё две попытки старта с полным газом.
 enum uint startAttemptLimit = 3;
@@ -26,6 +32,10 @@ enum RetryAction
     release,
     /// Застой: дать полный газ.
     gas,
+    /// Короткий толчок, потом базовый газ - сорвать машину с места.
+    impulse,
+    /// Чередование газа и заднего хода, чтобы выкачаться из ямы.
+    rock,
 }
 
 /**
@@ -62,8 +72,14 @@ struct RetryState
     /// повторный сход обновляет `T`, но поиск продолжает уходить старее.
     void beginFailure(RunOutcome why, double now)
     {
-        action = why == RunOutcome.stalled ? RetryAction.gas
-            : RetryAction.release;
+        if (why == RunOutcome.stalled)
+        {
+            static const RetryAction[3] stallWays = [
+                RetryAction.gas, RetryAction.impulse, RetryAction.rock];
+            action = stallWays[attempts % stallWays.length];
+        }
+        else
+            action = RetryAction.release;
         lead_ = why == RunOutcome.stalled ? stallLead : lead;
         if (!active)
         {
@@ -122,15 +138,24 @@ struct RetryState
         return true;
     }
 
-    /// Газ на попытке: в окне действия 0 для касания и 1.0 для застоя,
-    /// вне окна - базовый.
+    /// Газ на попытке: стратегия действия внутри окна, вне окна - базовый.
     float throttle(double time) const
     {
-        if (!active)
+        if (!active || time < releaseStart || time >= releaseEnd)
             return baseThrottle;
-        if (time < releaseStart || time >= releaseEnd)
-            return baseThrottle;
-        return action == RetryAction.gas ? gasThrottle : 0.0f;
+        final switch (action)
+        {
+            case RetryAction.release:
+                return 0.0f;
+            case RetryAction.gas:
+                return gasThrottle;
+            case RetryAction.impulse:
+                return time < releaseStart + impulseSeconds
+                    ? gasThrottle : baseThrottle;
+            case RetryAction.rock:
+                const double phase = (time - releaseStart) % (2.0 * rockSeconds);
+                return phase < rockSeconds ? gasThrottle : -gasThrottle;
+        }
     }
 
     /// Откат пережил окно сброса без нового схода.
@@ -233,4 +258,46 @@ unittest
     gas.beginFailure(RunOutcome.stalled, 13.0);
     assert(gas.select(history, snap, releaseStart, releaseEnd));
     assert(snap.value == 0, "второй откат застоя - ещё на 5 секунд назад");
+}
+
+unittest
+{
+    import physics_world.history : History;
+
+    struct Slot
+    {
+        double time;
+        int value;
+    }
+
+    History!Slot history;
+    history.interval = 5.0;
+    history.span = 60.0;
+    foreach (i; 0 .. 9)
+        history.capture(Slot(5.0 * i, cast(int) (5.0 * i)), 5.0 * i);
+
+    RetryState ways;
+    Slot* snap;
+    double releaseStart, releaseEnd;
+
+    ways.beginFailure(RunOutcome.stalled, 22.0);
+    assert(ways.select(history, snap, releaseStart, releaseEnd));
+    assert(ways.action == RetryAction.gas, "первая попытка - полный газ");
+    assert(ways.throttle(releaseStart + 0.1) == gasThrottle);
+
+    ways.beginFailure(RunOutcome.stalled, 23.0);
+    assert(ways.select(history, snap, releaseStart, releaseEnd));
+    assert(ways.action == RetryAction.impulse, "вторая попытка - импульс");
+    assert(ways.throttle(releaseStart + 0.1) == gasThrottle);
+    assert(ways.throttle(releaseStart + 0.6) == baseThrottle,
+        "после импульса возврат к базовому газу");
+
+    ways.beginFailure(RunOutcome.stalled, 24.0);
+    assert(ways.select(history, snap, releaseStart, releaseEnd));
+    assert(ways.action == RetryAction.rock, "третья попытка - раскачивание");
+    assert(ways.throttle(releaseStart + 0.1) == gasThrottle);
+    assert(ways.throttle(releaseStart + 1.0) == -gasThrottle,
+        "вторая половина периода - задний ход");
+    assert(ways.throttle(releaseStart - 0.1) == baseThrottle,
+        "вне окна действия базовый газ");
 }
