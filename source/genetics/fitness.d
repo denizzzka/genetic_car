@@ -422,6 +422,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
                     continue;
                 }
             }
+            history.clear();
             r.why = stepFailure;
             break;
         }
@@ -924,4 +925,17 @@ private Frame asymmetricBuggyFrame()
     f.anchors ~= Anchor(fr, AnchorKind.wheel);
     f.anchors ~= Anchor(rl, AnchorKind.motorWheel);
     return f;
+}
+
+unittest
+{
+    // Откаты не должны зацикливаться: почти неподвижная машина сходит,
+    // история кончается, и заезд завершается с причиной схода.
+    auto frame = symmetricBuggyFrame();
+    frame.motorPower = minMotorPower + 0.1f;
+    auto buggy = new Buggy(placedFrame(frame));
+
+    const auto r = physicsFitnessRun(buggy, 12.0);
+    assert(r.why != RunOutcome.none,
+        "слабая машина должна сойти, а не ехать до конца окна");
 }

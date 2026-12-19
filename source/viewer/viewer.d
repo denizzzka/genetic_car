@@ -812,6 +812,7 @@ class BuggyScene: Scene
                 return;
 
             liveRetry.reset();
+            liveHistory.clear();
             liveFailed_ = true;
             liveFailTime = 0.0;
             markFailureParts();
@@ -845,6 +846,8 @@ class BuggyScene: Scene
 
         const double snapTime = snap.time;
         livePhysics.restoreState(*snap);
+        if (routeVis !is null)
+            routeVis.rewind(livePhysics.surfaceFocus);
         liveHistory.truncateAfter(snapTime);
         liveSimTime = livePhysics.time;
         liveTimeDebt = 0.0;

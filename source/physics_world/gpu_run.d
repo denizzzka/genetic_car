@@ -58,6 +58,11 @@ private struct GpuHistory
         while (count && items[count - 1].time > time)
             --count;
     }
+
+    void clear()
+    {
+        count = 0;
+    }
 }
 
 /**
@@ -151,6 +156,8 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             double releaseStart, releaseEnd;
             if (!retries[i].select(histories[i], snap, releaseStart, releaseEnd))
             {
+                retries[i].reset();
+                histories[i].clear();
                 failed[i] = true;
                 continue;
             }

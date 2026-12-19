@@ -1,7 +1,7 @@
 module viewer.routevisualizer;
 
 import std.math;
-import std.algorithm : min;
+import std.algorithm : min, max;
 
 import dlib.core.memory;
 import dlib.math.vector;
@@ -88,6 +88,18 @@ final class RouteVisualizer
     {
         route_ = fixedRoute();
         rebuild(origin);
+    }
+
+    /// Откат: построить окно заново по месту снимка, не по старому курсору.
+    void rewind(const vec3 focus)
+    {
+        route_ = fixedRoute();
+        ensureRouteAhead(route_, max(0.0f, -focus.y) + routeWindowHalfLength);
+        const proj = route_.project(focus, true);
+        route_.cursor = proj.segment;
+        ensureRouteAhead(route_, proj.s + routeWindowHalfLength);
+        trimRouteBehind(route_, proj.s, routeWindowHalfLength);
+        rebuild(route_);
     }
 
     /// Продвинуть окно маршрута к фокусу и переписать ленту по нему.

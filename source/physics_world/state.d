@@ -5,9 +5,10 @@ import dlib.math.quaternion : Quaternionf;
 
 import physics_world.engine : PhysBody;
 import physics_world.route : Route;
+import physics_world.terrain : TerrainConfig;
 
 /// Версия раскладки снимка: файл со старой версией не должен читаться молча.
-enum uint worldStateVersion = 1;
+enum uint worldStateVersion = 2;
 
 /// Поза и скорости тела в координатах каркаса.
 struct BodySnapshot
@@ -46,6 +47,12 @@ struct WorldSnapshot
     float lastThrottle;
 
     bool hasTerrain;
+    /// Конфиг рельефа и центр окна тайлов: без них откат пересобирает окно
+    /// по текущей позиции, а не по моменту снимка.
+    TerrainConfig terrainConfig;
+    bool hasTerrainWindow;
+    int groundTx = int.max;
+    int groundTy = int.max;
     Route route;
 }
 

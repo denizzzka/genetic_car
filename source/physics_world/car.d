@@ -784,6 +784,14 @@ final class BuggyPhysics
         s.time = elapsed_;
         s.lastThrottle = lastThrottle_;
         s.hasTerrain = terrain_ !is null;
+        if (terrain_ !is null)
+            s.terrainConfig = terrain_.config;
+        s.hasTerrainWindow = terrainWorld_ !is null;
+        if (terrainWorld_ !is null)
+        {
+            s.groundTx = terrainWorld_.tileX;
+            s.groundTy = terrainWorld_.tileY;
+        }
         s.route = route_.clone;
         return s;
     }
@@ -840,7 +848,12 @@ final class BuggyPhysics
             syncBodies();
             updateBeamPuppets();
             if (terrainWorld_ !is null)
-                terrainWorld_.updateAround(master.worldPosition);
+            {
+                if (s.hasTerrainWindow)
+                    terrainWorld_.restoreWindow(s.groundTx, s.groundTy);
+                else
+                    terrainWorld_.updateAround(master.worldPosition);
+            }
         }
     }
 
@@ -2347,14 +2360,28 @@ unittest
     const auto snap = physics.saveState();
     const auto master = snap.master.position;
     const auto wheel = snap.wheels[0].position;
+    assert(snap.hasTerrain && snap.hasTerrainWindow,
+        "снимок с рельефом несёт окно тайлов");
     foreach (_; 0 .. 60)
         physics.step(dt, 0.7f);
+
+    // Уводим машину в другой тайл, чтобы окно снимка отличалось от текущего.
+    physics.masterBody.setWorldPosition(vec3(320.0f, 0.0f, 0.0f));
+    physics.step(dt, 0.0f);
+    const auto moved = physics.saveState();
+    assert(moved.groundTx != snap.groundTx || moved.groundTy != snap.groundTy,
+        "окно должно было сдвинуться при уходе в другой тайл");
 
     physics.restoreState(snap);
     assert((physics.masterBody.worldPosition - master).length < 1e-4f,
         "мастер не вернулся в снимок с рельефом");
     assert((physics.wheelStates()[0].position - wheel).length < 1e-4f,
         "колесо не вернулось в снимок с рельефом");
+    const auto restored = physics.saveState();
+    assert(restored.groundTx == snap.groundTx && restored.groundTy == snap.groundTy,
+        "окно тайлов не вернулось в состояние снимка");
+    assert(restored.terrainConfig == snap.terrainConfig,
+        "конфиг рельефа не сохранён в снимке");
 }
 
 unittest
@@ -2407,3 +2434,42 @@ unittest
         "полный снимок Box3D должен повторять шаги бит-в-бит");
 }
 
+
+unittest
+{
+    // Проверка политики застоя: после отката к снимку полный газ в окне
+    // retry真的 вытаскивает машину, а не только меняет число в RetryState.
+    const double dt = 1.0 / 60.0;
+    auto fr = uprightStubFrame();
+    fr.motorPower = initialMotorPower;
+    auto physics = new BuggyPhysics(new Buggy(placedFrame(fr)));
+    scope (exit) physics.dispose();
+    physics.settle(dt, 30);
+    const auto snap = physics.saveState();
+
+    foreach (_; 0 .. cast(size_t)(stallSeconds / dt) + 10)
+    {
+        physics.masterBody.velocity = Vector3f(0.0f, 0.0f, 0.0f);
+        physics.masterBody.angularVelocity = Vector3f(0.0f, 0.0f, 0.0f);
+        foreach (w; physics.wheelBodies)
+            if (w !is null)
+            {
+                w.velocity = Vector3f(0.0f, 0.0f, 0.0f);
+                w.angularVelocity = Vector3f(0.0f, 0.0f, 0.0f);
+            }
+        physics.step(dt, 0.0f);
+    }
+    assert(runFailure(physics) == RunOutcome.stalled,
+        "принудительная стоянка должна давать застой");
+
+    import physics_world.retry : gasThrottle;
+    physics.restoreState(snap);
+    const double until = physics.time + 6.0;
+    while (physics.time < until)
+        physics.step(dt, gasThrottle);
+
+    const float ahead = snap.master.position.y - physics.masterBody.worldPosition.y;
+    assert(ahead > 1.0f, "полный газ после отката не вытащил машину из застоя");
+    assert(runFailure(physics) != RunOutcome.stalled,
+        "после газа машина снова в застое");
+}

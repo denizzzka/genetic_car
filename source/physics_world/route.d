@@ -94,7 +94,9 @@ struct Route
     /// перпендикулярное расстояние до неё и индекс её сегмента. Поиск — по
     /// сегментам рядом с прошлым курсором: дёшево и устойчиво к
     /// самопересечениям ленты.
-    RouteProjection project(const vec3 p) const
+    /// `wholeWindow` нужен после отката: курсор ещё указывает в старое место,
+    /// а проекцию надо найти по всему наличному окну маршрута.
+    RouteProjection project(const vec3 p, bool wholeWindow = false) const
     {
         RouteProjection best;
         best.distance = float.max;
@@ -110,8 +112,8 @@ struct Route
         }
 
         const size_t last = points.length - 2;
-        const size_t lo = (cursor > 1) ? cursor - 2 : 0;
-        const size_t hi = min(cursor + 2, last);
+        const size_t lo = (wholeWindow || cursor <= 1) ? 0 : cursor - 2;
+        const size_t hi = wholeWindow ? last : min(cursor + 2, last);
 
         foreach (i; lo .. hi + 1)
         {
@@ -448,4 +450,24 @@ unittest
     // За окном возвращаются крайние точки.
     assert(distance(pointAtArc(r, -5.0f), r.points[0]) < 1e-3f);
     assert(distance(pointAtArc(r, r.arc[$ - 1] + 5.0f), r.points[$ - 1]) < 1e-3f);
+}
+
+@("route: project по всему окну находит сегмент при старом курсоре")
+unittest
+{
+    Route r;
+    r.baseS = 0.0f;
+    r.tailHeading = frameForward;
+    r.points ~= origin;
+    r.arc ~= 0.0f;
+    ensureRouteAhead(r, 320.0f);
+
+    const size_t far = r.points.length - 2;
+    const vec3 p = r.points[far];
+    r.cursor = 0;
+    const auto local = r.project(p);
+    const auto whole = r.project(p, true);
+    assert(whole.distance < 1e-3f && whole.segment >= far - 1,
+        "по всему окну находится нужный сегмент");
+    assert(local.distance > 1.0f, "обычный поиск ограничен курсором");
 }

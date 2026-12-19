@@ -55,6 +55,19 @@ final class TerrainWorld
         }
     }
 
+    int tileX() const @property { return groundTx_; }
+    int tileY() const @property { return groundTy_; }
+
+    /// Вернуть окно в состояние снимка: пересобрать ground по сохранённому
+    /// центру, а не по текущей позиции мастера после отката.
+    void restoreWindow(int tx, int ty)
+    {
+        if (tx != groundTx_ || ty != groundTy_)
+            rebuildGround(tx, ty);
+        groundTx_ = tx;
+        groundTy_ = ty;
+    }
+
     /// Синхронизировать только кэш центра после полного снимка движка:
     /// ground уже восстановлен, пересобирать его нельзя.
     void syncCenter(const vec3 focus)
