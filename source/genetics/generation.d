@@ -121,6 +121,8 @@ struct GenerationStats
     float best;
     float mean;
     float variance;
+    size_t eliteCount;
+    bool eliteCapped;
 
     /// Наследуемая изменчивость: шаг, доля мутирующих генов и индел.
     Spread rate;
@@ -165,10 +167,11 @@ struct GenerationStats
     string line() const
     {
         const float n = individuals > 0 ? cast(float) individuals : 1.0f;
-        return format("clones=%d viable=%d fallback=%d attempts=%.1f genes=%.1f unique=%d/%d best=%.4f mean=%.4f var=%.5f rate=%.5f±%.5f [%.5f..%.5f] chance=%.3f±%.3f [%.3f..%.3f] indel=%.4f±%.4f [%.4f..%.4f]",
+        return format("clones=%d viable=%d fallback=%d attempts=%.1f genes=%.1f unique=%d/%d elite=%d capped=%s best=%.4f mean=%.4f var=%.5f rate=%.5f±%.5f [%.5f..%.5f] chance=%.3f±%.3f [%.3f..%.3f] indel=%.4f±%.4f [%.4f..%.4f]",
             mutation.clones, mutation.viable, mutation.fallback,
             mutation.attempts / n, mutation.genes / n,
-            unique, individuals, best, mean, variance,
+            unique, individuals, eliteCount, eliteCapped,
+            best, mean, variance,
             rate.mean, rate.sd, rate.min, rate.max,
             chance.mean, chance.sd, chance.min, chance.max,
             indel.mean, indel.sd, indel.min, indel.max);
@@ -294,7 +297,19 @@ Organism[] buildNextGeneration(Individual[] pop, const EvolutionConfig p,
 
     // Элита: столько лидеров, сколько позволяет разброс фитнеса родителей.
     // При вырождении элит нет - копировать клонов бессмысленно.
-    const elites = min(pop.length, eliteCount(pop));
+    const size_t wanted = eliteCount(pop);
+    const elites = min(pop.length, wanted);
+    if (stats !is null)
+    {
+        stats.eliteCount = elites;
+        stats.eliteCapped = wanted >= maxEliteCount;
+    }
+    if (stats !is null && stats.eliteCapped)
+    {
+        import std.stdio : writefln;
+        writefln("elite: достигнут потолок %d лидеров, CV=%.4f",
+            maxEliteCount, fitnessSpread(pop).cv);
+    }
     next ~= ranked[0 .. elites].map!(e => Organism(e.chromosome, e.frame)).array;
 
     // Заполнение остальных слотов: родители — все, лучшие первыми, по ним
