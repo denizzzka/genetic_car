@@ -16,6 +16,7 @@ import physics_world.retry : RetryState;
 private struct GpuSlot
 {
     double time;
+    double progress;
     uint slot;
 }
 
@@ -28,7 +29,7 @@ private struct GpuHistory
     private GpuSlot[maxSlots] items;
     private size_t count;
 
-    void capture(double time, uint slot)
+    void capture(double time, uint slot, double progress)
     {
         if (count == maxSlots)
         {
@@ -36,7 +37,7 @@ private struct GpuHistory
                 items[i - 1] = items[i];
             --count;
         }
-        items[count] = GpuSlot(time, slot);
+        items[count] = GpuSlot(time, progress, slot);
         ++count;
     }
 
@@ -44,6 +45,14 @@ private struct GpuHistory
     {
         foreach_reverse (ref item; items[0 .. count])
             if (item.time < time)
+                return &item;
+        return null;
+    }
+
+    GpuSlot* latestBeforeProgress(double progress)
+    {
+        foreach_reverse (ref item; items[0 .. count])
+            if (item.progress <= progress)
                 return &item;
         return null;
     }
@@ -174,7 +183,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             }
             if (retries[i].succeeded(farthest[i]))
                 retries[i].reset();
-            histories[i].capture(time, slot);
+            histories[i].capture(time, slot, farthest[i]);
 
             if (time - lastProgress[i] <= stallSeconds)
                 continue;
@@ -229,7 +238,7 @@ unittest
 {
     GpuHistory history;
     foreach (i; 0 .. 4)
-        history.capture(5.0 * i, cast(uint)i);
+        history.capture(5.0 * i, cast(uint)i, 5.0 * i);
 
     RetryState retry;
     retry.beginFailure(RunOutcome.stalled, 12.0);

@@ -120,6 +120,19 @@ struct History(T)
         return null;
     }
 
+    /// Новейший снимок, пройденный не дальше `progress`. Откаты ищут по
+    /// расстоянию: время схода не говорит, где машина была успешнее.
+    const(T)* latestBeforeProgress(double progress) const
+    {
+        for (size_t k = count_; k > 0; --k)
+        {
+            const size_t idx = (head_ + k - 1) % slots_.length;
+            if (slots_[idx].progress <= progress)
+                return &slots_[idx];
+        }
+        return null;
+    }
+
     /// Выбросить снимки новее `time`: после отката они из провалившейся ветки.
     void truncateAfter(double time)
     {
@@ -193,6 +206,11 @@ struct SnapshotHistory
     const(WorldSnapshot)* latestBefore(double time) const
     {
         return hist_.latestBefore(time);
+    }
+
+    const(WorldSnapshot)* latestBeforeProgress(double progress) const
+    {
+        return hist_.latestBeforeProgress(progress);
     }
 
     bool rewind(BuggyPhysics physics)

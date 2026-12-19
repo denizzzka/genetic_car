@@ -316,6 +316,8 @@ struct PhysicsResult
 private struct FitnessSnapshot
 {
     double time;
+    /// Прогресс по маршруту для откатов по расстоянию.
+    double progress;
     WorldSnapshot world;
     Route route;
     double farthest;
@@ -473,6 +475,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         {
             FitnessSnapshot snap;
             snap.time = physics.time;
+            snap.progress = farthest;
             snap.world = physics.saveState();
             snap.route = route.clone;
             snap.farthest = farthest;
