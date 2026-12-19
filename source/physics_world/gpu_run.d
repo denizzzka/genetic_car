@@ -100,6 +100,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     auto retries = new RetryState[count];
     auto histories = new GpuHistory[count];
     auto farthest = new double[count];
+    auto progressPrev = new double[count];
     auto lastProgress = new double[count];
     auto failed = new bool[count];
     const bool stallProbe = environment.get("GENETIC_CAR_GPU_STALL") == "1";
@@ -115,6 +116,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     foreach (i; 0 .. count)
     {
         farthest[i] = 0.0;
+        progressPrev[i] = 0.0;
         lastProgress[i] = 0.0;
     }
 
@@ -151,6 +153,9 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 farthest[i] = advance;
                 lastProgress[i] = time;
             }
+            retries[i].observe(time, farthest[i],
+                (farthest[i] - progressPrev[i]) / dt);
+            progressPrev[i] = farthest[i];
             // Успех - продвижение по дуге, а не просто время без схода:
             // иначе активный откат висит, пока машина стоит на месте.
             if (retries[i].outOfTime(time))
@@ -193,7 +198,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 failed[i] = true;
                 continue;
             }
-            retries[i].beginFailure(RunOutcome.stalled, time);
+            retries[i].beginFailure(RunOutcome.stalled, time, farthest[i]);
             GpuSlot* snap;
             double releaseStart, releaseEnd;
             if (!retries[i].select(histories[i], snap, releaseStart, releaseEnd))
@@ -241,16 +246,19 @@ unittest
         history.capture(5.0 * i, cast(uint)i, 5.0 * i);
 
     RetryState retry;
-    retry.beginFailure(RunOutcome.stalled, 12.0);
+    foreach (i; 0 .. 21)
+        retry.observe(1.0 * i, 2.0 * i, 2.0);
+    assert(retry.calibrated, "замер distances завершён");
+    retry.beginFailure(RunOutcome.stalled, 20.0, 40.0);
     GpuSlot* snap;
     double releaseStart, releaseEnd;
     assert(retry.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.slot == 2, "первый шаг лестницы - газ на месте застревания");
-    assert(releaseStart == 10.0 && releaseEnd == 15.0);
+    assert(snap.slot == 3, "снимок не дальше прогресса схода");
+    assert(releaseStart == 15.0 && releaseEnd == 20.0);
 
-    retry.beginFailure(RunOutcome.stalled, 13.0);
+    retry.beginFailure(RunOutcome.stalled, 21.0, 40.0);
     assert(retry.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.slot == 2, "вторая попытка тоже на месте");
+    assert(snap.slot == 3, "вторая попытка тоже на месте");
 
     history.truncateAfter(snap.time);
     assert(history.latestBefore(0.0) is null, "старые снимки обрезаны");

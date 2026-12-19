@@ -6,7 +6,7 @@ import dagon.core.time;
 import core.thread : Thread;
 import core.atomic : atomicStore, atomicLoad;
 import std.algorithm : canFind, min, max, map, reduce, sort;
-import std.math : atan2, isFinite;
+import std.math : atan2, abs, isFinite;
 import std.exception : enforce;
 import std.range : evenChunks;
 import std.array : array;
@@ -15,7 +15,7 @@ import std.datetime.stopwatch: StopWatch, AutoStart;
 import std.stdio : writefln;
 import std.process : processEnv = environment;
 import frame.frame;
-import frame.frame : frameForward = forward, frameUp = up;
+import frame.frame : frameForward = forward, frameUp = up, alongCourse;
 import frame.cockpit : loadCockpit;
 import frame.objmesh : ObjModel;
 import genetics;
@@ -930,6 +930,8 @@ class BuggyScene: Scene
                 livePhysics.step(step, throttle);
                 liveHistory.maybeCapture(livePhysics);
             }
+            liveRetry.observe(livePhysics.time, livePhysics.routeArc,
+                abs(alongCourse(livePhysics.masterBody.velocity)));
             liveSimTime += step;
             checkLiveRun();
         }
@@ -990,7 +992,7 @@ class BuggyScene: Scene
      */
     private bool tryLiveRetry(RunOutcome why)
     {
-        liveRetry.beginFailure(why, livePhysics.time);
+        liveRetry.beginFailure(why, livePhysics.time, livePhysics.routeArc);
         return applyLiveRetry(false);
     }
 

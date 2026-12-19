@@ -414,6 +414,8 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     while (physics.time < seconds)
     {
         physics.step(dt, retry.throttle(physics.time));
+        retry.observe(physics.time, farthest,
+            abs(alongCourse(physics.masterBody.velocity)));
 
         RunOutcome stepFailure = runFailure(physics);
         if (stepFailure == RunOutcome.none && physics.cabinTouchesGround())
@@ -422,7 +424,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         {
             if (retryable(stepFailure) && retry.canRetry(farthest))
             {
-                retry.beginFailure(stepFailure, physics.time);
+                retry.beginFailure(stepFailure, physics.time, farthest);
                 FitnessSnapshot* snap;
                 double releaseStart, releaseEnd;
                 if (retry.select(history, snap, releaseStart, releaseEnd))
