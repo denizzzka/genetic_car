@@ -146,6 +146,13 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             // иначе активный откат висит, пока машина стоит на месте.
             if (retries[i].outOfTime(time))
             {
+                if (!retries[i].canRetry(farthest[i]))
+                {
+                    retries[i].reset();
+                    histories[i].clear();
+                    failed[i] = true;
+                    continue;
+                }
                 GpuSlot* next;
                 double from, to;
                 if (!retries[i].noProgress(histories[i], next, from, to, time))
@@ -172,6 +179,11 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             if (time - lastProgress[i] <= stallSeconds)
                 continue;
 
+            if (!retries[i].canRetry(farthest[i]))
+            {
+                failed[i] = true;
+                continue;
+            }
             retries[i].beginFailure(RunOutcome.stalled, time);
             GpuSlot* snap;
             double releaseStart, releaseEnd;

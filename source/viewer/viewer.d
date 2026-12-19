@@ -931,9 +931,10 @@ class BuggyScene: Scene
         if (stepFailure == RunOutcome.none && livePhysics.cabinTouchesGround())
             stepFailure = RunOutcome.cabinGround;
 
+        const bool mayRetry = liveRetry.canRetry(livePhysics.routeArc);
         if (stepFailure != RunOutcome.none)
         {
-            if (retryable(stepFailure) && tryLiveRetry(stepFailure))
+            if (retryable(stepFailure) && mayRetry && tryLiveRetry(stepFailure))
                 return;
 
             liveRetry.reset();
@@ -949,8 +950,17 @@ class BuggyScene: Scene
             return;
         }
 
-        if (liveRetry.outOfTime(livePhysics.time) && tryLiveNoProgress())
+        if (liveRetry.outOfTime(livePhysics.time))
+        {
+            if (mayRetry && tryLiveNoProgress())
+                return;
+            liveRetry.reset();
+            liveHistory.clear();
+            liveFailed_ = true;
+            liveFailTime = 0.0;
+            writefln("live: откаты запрещены на первом участке");
             return;
+        }
         if (liveRetry.succeeded(livePhysics.routeArc))
         {
             writefln("live: откат удался, продолжаем с %.2f", livePhysics.time);

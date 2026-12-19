@@ -418,7 +418,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
             stepFailure = RunOutcome.cabinGround;
         if (stepFailure != RunOutcome.none)
         {
-            if (retryable(stepFailure))
+            if (retryable(stepFailure) && retry.canRetry(farthest))
             {
                 retry.beginFailure(stepFailure, physics.time);
                 FitnessSnapshot* snap;
@@ -436,6 +436,12 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
 
         if (retry.outOfTime(physics.time))
         {
+            if (!retry.canRetry(farthest))
+            {
+                history.clear();
+                r.why = RunOutcome.stalled;
+                break;
+            }
             FitnessSnapshot* snap;
             double releaseStart, releaseEnd;
             if (retry.noProgress(history, snap, releaseStart, releaseEnd, physics.time))

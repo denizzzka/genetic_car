@@ -27,6 +27,10 @@ enum uint triesPerStage = 3;
 /// к стартовому снимку после каждого нового схода.
 enum uint retryBudget = 4 * triesPerStage;
 
+/// Первые метры маршрута - прямая дорога: сход там значит, что машина
+/// не едет, и откаты её не спасут. Повторы разрешаем только дальше.
+enum double retryMinProgress = 15.0;
+
 /// Шаги лестницы от самого вероятного способа к самому крайнему.
 enum RetryStage
 {
@@ -280,6 +284,12 @@ struct RetryState
 
     /// На том же снимке пробуем импульс, потом раскачивание; если и это не
     /// помогло - уходим к более старому снимку.
+    /// Откаты разрешены только после первого участка прямой дороги.
+    bool canRetry(double progress) const @property
+    {
+        return progress >= retryMinProgress;
+    }
+
     /// Попытка закончилась по таймауту без прогресса: просто берём следующий
     /// шаг лестницы. `failTime` не трогаем - откаты считаются от момента
     /// застревания, а не от времени последней неудачной попытки.
@@ -321,6 +331,9 @@ unittest
     assert(retryable(RunOutcome.offCourse));
     assert(retryable(RunOutcome.rolledOver));
     assert(!retryable(RunOutcome.frameBroke));
+    assert(!RetryState.init.canRetry(0.0));
+    assert(!RetryState.init.canRetry(retryMinProgress - 0.1));
+    assert(RetryState.init.canRetry(retryMinProgress));
 
     struct Slot
     {
