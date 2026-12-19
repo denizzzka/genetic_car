@@ -1,9 +1,11 @@
 module genetics.persistence;
 
+import std.algorithm : min, canFind;
+import std.array : join;
 import std.exception : enforce;
 import std.file : read, write;
 import std.format : format;
-import std.math : round;
+import std.math : abs, round;
 
 import dlib.math.vector : vec3;
 import dlib.math.quaternion : Quaternionf;
@@ -444,11 +446,83 @@ bool verifyByRegrow(const SavedBuggy saved, out string why)
     }
     if (frameFingerprint(grown.get) != saved.frameHash)
     {
-        why = "каркас разошёлся с сохранённым";
+        why = "каркас разошёлся с сохранённым: " ~ frameMismatch(grown.get, saved.frame);
         return false;
     }
     why = null;
     return true;
+}
+
+/// Допуск сравнения: отпечаток считается по значениям, квантованным шагом 1e-5.
+private enum float frameCompareEps = 1e-5f;
+
+/// Показать, чем выращенный каркас отличается от сохранённого. Первые
+/// несколько отличий по каждой категории, чтобы сообщение осталось читаемым.
+private string frameMismatch(const Frame grown, const Frame saved)
+{
+    string[] parts;
+    if (grown.nodes.length != saved.nodes.length)
+        parts ~= format("узлов %d вместо %d", saved.nodes.length, grown.nodes.length);
+    if (grown.beams.length != saved.beams.length)
+        parts ~= format("балок %d вместо %d", saved.beams.length, grown.beams.length);
+    if (grown.anchors.length != saved.anchors.length)
+        parts ~= format("якорей %d вместо %d", saved.anchors.length, grown.anchors.length);
+
+    size_t shown;
+    foreach (i; 0 .. min(grown.nodes.length, saved.nodes.length))
+    {
+        if (shown >= 4)
+            break;
+        const vec3 a = grown.nodes[i].pos;
+        const vec3 b = saved.nodes[i].pos;
+        if (abs(a.x - b.x) > frameCompareEps || abs(a.y - b.y) > frameCompareEps
+            || abs(a.z - b.z) > frameCompareEps)
+        {
+            parts ~= format("узел %d (%.4f,%.4f,%.4f) вместо (%.4f,%.4f,%.4f)",
+                i, b.x, b.y, b.z, a.x, a.y, a.z);
+            ++shown;
+        }
+    }
+
+    shown = 0;
+    foreach (i; 0 .. min(grown.beams.length, saved.beams.length))
+    {
+        if (shown >= 4)
+            break;
+        auto g = cast(Beam) grown.beams[i];
+        auto s = cast(Beam) saved.beams[i];
+        if (grown.beams[i].a != saved.beams[i].a
+            || grown.beams[i].b != saved.beams[i].b
+            || (g is null) != (s is null)
+            || (g !is null && (abs(g.radius - s.radius) > frameCompareEps
+                || g.kind != s.kind)))
+        {
+            parts ~= format("балка %d %d-%d вместо %d-%d", i,
+                grown.beams[i].a, grown.beams[i].b,
+                saved.beams[i].a, saved.beams[i].b);
+            ++shown;
+        }
+    }
+
+    shown = 0;
+    foreach (i; 0 .. min(grown.anchors.length, saved.anchors.length))
+    {
+        if (shown >= 4)
+            break;
+        const auto g = grown.anchors[i];
+        const auto s = saved.anchors[i];
+        if (g.node != s.node || g.kind != s.kind
+            || abs(g.radius - s.radius) > frameCompareEps)
+        {
+            parts ~= format("якорь %d: узел %d вместо %d", i, s.node, g.node);
+            ++shown;
+        }
+    }
+
+    if (abs(grown.motorPower - saved.motorPower) > frameCompareEps)
+        parts ~= format("мощность %.4f вместо %.4f",
+            saved.motorPower, grown.motorPower);
+    return parts.join("; ");
 }
 
 /// Отпечаток каркаса по квантованным значениям: сравнивает сохранённый и
@@ -746,6 +820,7 @@ unittest
     string why;
     assert(!verifyByRegrow(saved, why), "чужой каркас не должен проходить проверку");
     assert(why.length, "причина расхождения должна быть заполнена");
+    assert(canFind(why, "мощность"), "причина должна называть конкретное поле: " ~ why);
 }
 
 unittest
