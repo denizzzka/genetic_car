@@ -406,7 +406,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         reachTime = snap.reachTime;
         lateral = snap.lateral;
         passedStart = snap.passedStart;
-        retry.noteRestore(physics.time, farthest);
+        retry.noteRestore(physics.time);
         history.truncateAfter(snap.time);
         return true;
     }

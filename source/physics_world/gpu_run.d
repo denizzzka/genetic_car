@@ -101,6 +101,8 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     auto histories = new GpuHistory[count];
     auto farthest = new double[count];
     auto progressPrev = new double[count];
+    auto progressAbs = new double[count];
+    auto progressAtRestore = new double[count];
     auto lastProgress = new double[count];
     auto failed = new bool[count];
     const bool stallProbe = environment.get("GENETIC_CAR_GPU_STALL") == "1";
@@ -117,6 +119,8 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
     {
         farthest[i] = 0.0;
         progressPrev[i] = 0.0;
+        progressAbs[i] = 0.0;
+        progressAtRestore[i] = 0.0;
         lastProgress[i] = 0.0;
     }
 
@@ -153,14 +157,15 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 farthest[i] = advance;
                 lastProgress[i] = time;
             }
-            retries[i].observe(time, farthest[i],
+            progressAbs[i] = max(progressAbs[i], progressAtRestore[i] + farthest[i]);
+            retries[i].observe(time, progressAbs[i],
                 (farthest[i] - progressPrev[i]) / dt);
             progressPrev[i] = farthest[i];
             // Успех - продвижение по дуге, а не просто время без схода:
             // иначе активный откат висит, пока машина стоит на месте.
             if (retries[i].outOfTime(time))
             {
-                if (!retries[i].canRetry(farthest[i]))
+                if (!retries[i].canRetry(progressAbs[i]))
                 {
                     retries[i].reset();
                     histories[i].clear();
@@ -177,7 +182,9 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                     continue;
                 }
                 batch.restoreBody(next.slot, cast(uint)i);
-                retries[i].noteRestore(time, 0.0);
+                progressAtRestore[i] = next.progress;
+                progressAbs[i] = next.progress;
+                retries[i].noteRestore(time);
                 ++retryCount;
                 histories[i].truncateAfter(next.time);
                 batch.read(pos);
@@ -186,19 +193,19 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 lastProgress[i] = next.time;
                 continue;
             }
-            if (retries[i].succeeded(farthest[i]))
+            if (retries[i].succeeded(progressAbs[i]))
                 retries[i].reset();
-            histories[i].capture(time, slot, farthest[i]);
+            histories[i].capture(time, slot, progressAbs[i]);
 
             if (time - lastProgress[i] <= stallSeconds)
                 continue;
 
-            if (!retries[i].canRetry(farthest[i]))
+            if (!retries[i].canRetry(progressAbs[i]))
             {
                 failed[i] = true;
                 continue;
             }
-            retries[i].beginFailure(RunOutcome.stalled, time, farthest[i]);
+            retries[i].beginFailure(RunOutcome.stalled, time, progressAbs[i]);
             GpuSlot* snap;
             double releaseStart, releaseEnd;
             if (!retries[i].select(histories[i], snap, releaseStart, releaseEnd))
@@ -209,7 +216,9 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 continue;
             }
             batch.restoreBody(snap.slot, cast(uint)i);
-            retries[i].noteRestore(time, 0.0);
+            progressAtRestore[i] = snap.progress;
+            progressAbs[i] = snap.progress;
+            retries[i].noteRestore(time);
             ++retryCount;
             maxAttempts = max(maxAttempts, cast(size_t)retries[i].attempts);
             histories[i].truncateAfter(snap.time);

@@ -106,7 +106,6 @@ struct RetryState
     RetryAction action;
     RetryStage stage;
 
-    private double progressBase;
     private double deadline;
     private double failProgress_;
     private double calmStart_ = -1.0;
@@ -305,10 +304,11 @@ struct RetryState
         }
     }
 
-    /// Отметить момент восстановления и исходный прогресс по маршруту.
-    void noteRestore(double now, double progress)
+    /// Отметить момент восстановления: окно действия отсчитывается от него,
+    /// а успех - от точки схода, чтобы повторный проезд того же участка
+    /// не сбрасывал попытки.
+    void noteRestore(double now)
     {
-        progressBase = progress;
         deadline = now + (action == RetryAction.rock
             ? rockProgressWindow : progressWindow);
     }
@@ -317,7 +317,7 @@ struct RetryState
     /// положенное время без нового схода.
     bool succeeded(double progress) const
     {
-        const bool ok = active && progress >= progressBase + successProgress;
+        const bool ok = active && progress >= failProgress_ + successProgress;
         if (ok && retryLog)
             writefln("RETRY success progress=%.2f used=%d total=%d",
                 progress, retriesUsed, totalRetries);
@@ -349,7 +349,6 @@ struct RetryState
         stage = RetryStage.inPlace;
         stageTries_ = 0;
         retriesUsed = 0;
-        progressBase = 0.0;
         deadline = 0.0;
         failProgress_ = 0.0;
     }
@@ -415,7 +414,7 @@ unittest
 
     // После проезда 0.5 м бюджет шагов сбрасывается, общий счётчик - нет.
     retry.active = true;
-    retry.noteRestore(20.0, 40.0);
+    retry.noteRestore(20.0);
     assert(retry.succeeded(40.6));
     retry.reset();
     assert(retry.totalRetries == retryBudget);
@@ -424,6 +423,16 @@ unittest
         assert(retry.select(history, snap, from, to));
     assert(!retry.select(history, snap, from, to));
     assert(retry.totalRetries == 2 * retryBudget);
+
+    // Повторный проезд того же участка после отката успехом не считается:
+    // машина должна проехать 0.5 м за точкой схода.
+    RetryState again;
+    foreach (i; 0 .. 21)
+        again.observe(1.0 * i, 2.0 * i, 2.0);
+    again.beginFailure(RunOutcome.stalled, 20.0, 40.0);
+    again.noteRestore(18.0);
+    assert(!again.succeeded(38.6));
+    assert(again.succeeded(40.6));
 
     // Общий предел останавливает откаты даже после сброса бюджета.
     retry.reset();

@@ -1014,7 +1014,7 @@ class BuggyScene: Scene
 
         const double snapTime = snap.time;
         livePhysics.restoreState(*snap);
-        liveRetry.noteRestore(livePhysics.time, livePhysics.routeArc);
+        liveRetry.noteRestore(livePhysics.time);
         if (routeVis !is null)
             routeVis.restoreRoute(snap.route);
         liveHistory.truncateAfter(snapTime);
