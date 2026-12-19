@@ -282,6 +282,10 @@ struct RetryState
         ++attempts;
         ++retriesUsed;
         ++totalRetries;
+        if (retryLog)
+            writefln("RETRY attempt stage=%s action=%s used=%d/%d total=%d/%d",
+                stage, action, retriesUsed, retryBudget,
+                totalRetries, maxTotalRetries);
     }
 
     /// Газ на попытке: стратегия действия внутри окна, вне окна - базовый.
@@ -313,7 +317,11 @@ struct RetryState
     /// положенное время без нового схода.
     bool succeeded(double progress) const
     {
-        return active && progress >= progressBase + successProgress;
+        const bool ok = active && progress >= progressBase + successProgress;
+        if (ok && retryLog)
+            writefln("RETRY success progress=%.2f used=%d total=%d",
+                progress, retriesUsed, totalRetries);
+        return ok;
     }
 
     /// Прогресса нет, а время на него вышло.
