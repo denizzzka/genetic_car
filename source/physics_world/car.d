@@ -1686,11 +1686,16 @@ version (unittest)
 
     /// Абсолютная дуговая координата машины на маршруте, м. Используется как
     /// мера прогресса при откатах: время одно, а машина может стоять на месте.
+    /// Проекция берётся по всему окну и без штрафа за выход из коридора:
+    /// иначе сход с трассы обнулял бы прогресс и откаты запрещались бы даже
+    /// за десятки метров после красной разметки.
     double routeArc() @property
     {
         if (master is null)
             return 0.0;
-        return routeProgress(route_, wheelFocus(), 0.0);
+        const auto proj = route_.project(master.worldPosition, true);
+        route_.cursor = proj.segment;
+        return proj.s;
     }
 
     /// Направление «вверх» рамы в координатах каркаса: на старте — строго +Z.
@@ -2497,4 +2502,18 @@ unittest
     assert(ahead > 1.0f, "полный газ после отката не вытащил машину из застоя");
     assert(runFailure(physics) != RunOutcome.stalled,
         "после газа машина снова в застое");
+}
+
+unittest
+{
+    // Прогресс для откатов не должен обнуляться при сходе с трассы: машина
+    // может уехать за красную разметку и выйти из коридора, но порог 15 м
+    // всё равно должен быть пройден.
+    const double dt = 1.0 / 60.0;
+    auto physics = new BuggyPhysics(new Buggy(placedFrame(uprightStubFrame())));
+    scope (exit) physics.dispose();
+    physics.settle(dt, 30);
+    physics.masterBody.setWorldPosition(vec3(10.0f, -40.0f, 1.0f));
+    assert(physics.routeArc > 30.0f,
+        "прогресс вне коридора не должен падать к нулю");
 }
