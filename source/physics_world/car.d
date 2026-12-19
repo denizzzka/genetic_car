@@ -782,6 +782,7 @@ final class BuggyPhysics
         s.stallTime = stallTime_;
         s.forwardTravel = forwardTravel_;
         s.time = elapsed_;
+        s.progress = routeArc;
         s.lastThrottle = lastThrottle_;
         s.hasTerrain = terrain_ !is null;
         if (terrain_ !is null)

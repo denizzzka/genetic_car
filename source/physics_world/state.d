@@ -8,7 +8,7 @@ import physics_world.route : Route;
 import physics_world.terrain : TerrainConfig;
 
 /// Версия раскладки снимка: файл со старой версией не должен читаться молча.
-enum uint worldStateVersion = 2;
+enum uint worldStateVersion = 3;
 
 /// Поза и скорости тела в координатах каркаса.
 struct BodySnapshot
@@ -44,6 +44,9 @@ struct WorldSnapshot
     double stallTime;
     double forwardTravel;
     double time;
+    /// Дуговая координата машины на маршруте в момент снимка. Откаты ищут
+    /// снимок по расстоянию, а не по времени.
+    double progress;
     float lastThrottle;
 
     bool hasTerrain;

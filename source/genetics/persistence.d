@@ -195,7 +195,7 @@ private SavedBuggy readBuggyPayload(ref Reader r)
 
 /// Сигнатура файла сцены: "GCSR".
 private enum uint runFileMagic = 0x52534347;
-enum uint runFileVersion = 1;
+enum uint runFileVersion = 2;
 
 /// Положение камеры вьюера, сохранённое вместе со сценой.
 struct SceneCamera
@@ -393,6 +393,7 @@ private void putWorld(ref ubyte[] bytes, const WorldSnapshot w)
     putF64(bytes, w.stallTime);
     putF64(bytes, w.forwardTravel);
     putF64(bytes, w.time);
+    putF64(bytes, w.progress);
     putF32(bytes, w.lastThrottle);
     bytes ~= cast(ubyte) w.hasTerrain;
     if (w.hasTerrain)
@@ -422,6 +423,7 @@ private WorldSnapshot readWorld(ref Reader r)
     w.stallTime = r.f64();
     w.forwardTravel = r.f64();
     w.time = r.f64();
+    w.progress = r.f64();
     w.lastThrottle = r.f32();
     w.hasTerrain = r.u8() != 0;
     if (w.hasTerrain)
