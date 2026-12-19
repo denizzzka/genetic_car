@@ -100,6 +100,12 @@ class BuggyScene: Scene
     /// кадры приходят произвольной длины. Дробь копится и добирает шаг.
     private double liveTimeDebt;
 
+    /// Ускорение живого заезда: F переключает 1x, 2x, 4x. На счётчики
+    /// схода и моргания оно не влияет - там идёт реальное время.
+    private static const double[] liveSpeeds = [1.0, 2.0, 4.0];
+    private size_t liveSpeedIndex;
+    private bool fWasHandled_;
+
     /// D: дебажное отображение — эфемерные балки красными цилиндрами,
     /// кабина скрыта. Повторное нажатие возвращает обычный вид.
     private bool debugSkeleton_;
@@ -543,6 +549,15 @@ class BuggyScene: Scene
             toggleVisualization();
         if (eventManager.keyDown[KEY_D])
             toggleDebugSkeleton();
+        const bool fHeld = eventManager.keyDown[KEY_F];
+        if (fHeld && !fWasHandled_)
+        {
+            fWasHandled_ = true;
+            liveSpeedIndex = (liveSpeedIndex + 1) % liveSpeeds.length;
+            writefln("живой заезд: ускорение %.0fx", liveSpeeds[liveSpeedIndex]);
+        }
+        if (!fHeld)
+            fWasHandled_ = false;
         const bool shiftHeld = eventManager.keyDown[KEY_LSHIFT]
             || eventManager.keyDown[KEY_RSHIFT];
         if (eventManager.keyDown[KEY_K])
@@ -898,7 +913,7 @@ class BuggyScene: Scene
         // система не укладывается, каденсер отдаёт кадры реже, отстаёт
         // физика, и выходит слайд-шоу.
         const double step = 1.0 / livePhysics.updateRate;
-        liveTimeDebt += dt;
+        liveTimeDebt += dt * liveSpeeds[liveSpeedIndex];
         while (liveTimeDebt >= step && !liveFailed_)
         {
             liveTimeDebt -= step;
