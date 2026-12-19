@@ -17,6 +17,67 @@ import genetics.selection;
 
 private enum float elitePercent = 5.0f;
 
+/// Ниже этого CV фитнеса популяция считается выродившейся: элит не даём.
+private enum float eliteCvThreshold = 0.05f;
+
+/// Сколько лидеров можно сохранить за раз.
+private enum size_t maxEliteCount = 10;
+
+struct FitnessSpread
+{
+    float sd;
+    float cv;
+}
+
+/// Разброс фитнеса родителей: он уже получен предыдущими заездами, новые
+/// прогонки не нужны. CV не зависит от масштаба счёта.
+FitnessSpread fitnessSpread(const Individual[] pop)
+{
+    if (pop.length < 2)
+        return FitnessSpread.init;
+    const float mean = meanFitness(pop);
+    double sum = 0.0;
+    foreach (e; pop)
+    {
+        const float d = e.fitness - mean;
+        sum += d * d;
+    }
+    const float sd = cast(float) sqrt(sum / pop.length);
+    return FitnessSpread(sd, mean > 1e-6f ? sd / mean : 0.0f);
+}
+
+/// Число уникальных геномов: точное равенство аллелей, как в GenerationStats.
+private size_t uniqueGenomes(const Individual[] pop)
+{
+    size_t unique;
+    foreach (i, e; pop)
+    {
+        bool seen;
+        foreach (j; 0 .. i)
+            if (alleles(pop[j].chromosome) == alleles(e.chromosome))
+            {
+                seen = true;
+                break;
+            }
+        if (!seen)
+            ++unique;
+    }
+    return unique;
+}
+
+/// Размер элиты по разбросу фитнеса: при вырождении ноль, при выделяющихся
+/// лидерах 1..maxEliteCount. Один уникальный геном - жёсткий предохранитель.
+size_t eliteCount(const Individual[] pop)
+{
+    if (uniqueGenomes(pop) <= 1)
+        return 0;
+    const auto spread = fitnessSpread(pop);
+    if (spread.cv < eliteCvThreshold)
+        return 0;
+    return min(maxEliteCount,
+        max(cast(size_t) 1, cast(size_t)(spread.cv / eliteCvThreshold)));
+}
+
 /// Попыток мутации одного ребёнка, прежде чем он считается провальным.
 private enum size_t maxMutationAttempts = 30;
 
@@ -326,4 +387,34 @@ unittest
     sort!((a, b) => a.fitness > b.fitness)(ranked);
     assert(next[0].chromosome.alleles == ranked[0].chromosome.alleles,
         "лучший родитель сохраняется в следующее поколение неизменным");
+}
+unittest
+{
+    // Одинаковые геномы - ноль элит, даже если фитнесы различаются шумом.
+    Individual[] clones;
+    foreach (f; [0.5f, 0.1f, 0.1f, 0.1f])
+        clones ~= Individual(Chromosome.init, Nullable!Frame.init, f);
+    assert(eliteCount(clones) == 0);
+
+    // Разные геномы при почти одинаковом фитнесе - тоже ноль элит.
+    Individual[] flat;
+    foreach (i; 0 .. 4)
+    {
+        Chromosome c = Chromosome.init;
+        c.species.mutationRate = 0.01f * (i + 1);
+        flat ~= Individual(c, Nullable!Frame.init, 0.4f + 0.001f * i);
+    }
+    assert(eliteCount(flat) == 0);
+
+    // Выделяющиеся лидеры дают элиту с потолком.
+    Individual[] diverse;
+    foreach (i, f; [0.4f, 0.3f, 0.2f, 0.1f])
+    {
+        Chromosome c = Chromosome.init;
+        c.species.mutationRate = 0.01f * (i + 1);
+        diverse ~= Individual(c, Nullable!Frame.init, f);
+    }
+    const auto spread = fitnessSpread(diverse);
+    assert(spread.cv > eliteCvThreshold);
+    assert(eliteCount(diverse) > 0 && eliteCount(diverse) <= maxEliteCount);
 }
