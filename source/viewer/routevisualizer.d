@@ -11,7 +11,7 @@ import dagon;
 import frame.frame : origin, frameForward = forward, frameUp = up;
 import physics_world : dropHeight, TerrainSurface, BuggyPhysics, fixedRoute,
     Route, ensureRouteAhead, trimRouteBehind, routeWindowHalfLength,
-    routeCorridorHalfWidth;
+    routeCorridorHalfWidth, retryMinProgress;
 import viewer.scene : carToScenePos;
 
 /// Подъём ленты над рельефом, м. dagon не даёт polygonOffset из сущности,
@@ -23,6 +23,9 @@ enum float routeLift = 0.03f;
 /// Окно маршрута держится в `2·routeWindowHalfLength` плюс перелёт сегмента,
 /// поэтому этой ёмкости хватает с запасом.
 enum size_t routeMeshCap = 512;
+
+/// Ёмкость ленты первого участка: 15 м при шаге 1 м плюс запас.
+enum size_t startMeshCap = 32;
 
 /**
  * Второй слой поверх поверхности: лента вдоль бесконечного маршрута.
@@ -39,6 +42,13 @@ final class RouteVisualizer
     private Material material_;
     private Mesh mesh_;
     private Entity entity_;
+
+    /// Первые `retryMinProgress` метров окрашены иначе: на этом участке
+    /// откаты запрещены, и его длину нужно видеть на глаз.
+    private Material startMaterial_;
+    private Mesh startMesh_;
+    private Entity startEntity_;
+
     /// Скользящее окно маршрута вьюера: своё, независимое от фитнеса.
     private Route route_;
 
@@ -47,11 +57,8 @@ final class RouteVisualizer
         scene_ = scene;
         terrain_ = terrain;
 
-        mesh_ = New!Mesh(scene.assetManager);
-        mesh_.vertices = New!(Vector3f[])(routeMeshCap);
-        mesh_.normals = New!(Vector3f[])(routeMeshCap);
-        mesh_.texcoords = New!(Vector2f[])(routeMeshCap);
-        mesh_.indices = New!(uint[3][])(routeMeshCap);
+        mesh_ = makeMesh(routeMeshCap);
+        startMesh_ = makeMesh(startMeshCap);
 
         material_ = scene.addMaterial();
         material_.baseColorFactor = Color4f(0.85f, 0.85f, 0.85f, 0.2f);
@@ -63,11 +70,32 @@ final class RouteVisualizer
         // ленту целиком. Transparent уводит её в forward-проход с блендингом.
         material_.blendMode = Transparent;
 
+        startMaterial_ = scene.addMaterial();
+        startMaterial_.baseColorFactor = Color4f(1.0f, 0.45f, 0.1f, 0.5f);
+        startMaterial_.emissionFactor = Color4f(0.3f, 0.09f, 0.0f, 0.35f);
+        startMaterial_.roughnessFactor = 0.6f;
+        startMaterial_.metallicFactor = 0.0f;
+        startMaterial_.blendMode = Transparent;
+
         entity_ = scene_.addEntity();
         entity_.drawable = mesh_;
         entity_.material = material_;
 
+        startEntity_ = scene_.addEntity();
+        startEntity_.drawable = startMesh_;
+        startEntity_.material = startMaterial_;
+
         route_ = fixedRoute();
+    }
+
+    private Mesh makeMesh(size_t cap)
+    {
+        auto m = New!Mesh(scene_.assetManager);
+        m.vertices = New!(Vector3f[])(cap);
+        m.normals = New!(Vector3f[])(cap);
+        m.texcoords = New!(Vector2f[])(cap);
+        m.indices = New!(uint[3][])(cap);
+        return m;
     }
 
     /// Передвинуть ленту за живой машиной.
@@ -116,23 +144,45 @@ final class RouteVisualizer
     private void rebuild(const Route route)
     {
         const auto pts = route.points;
-        // Меш фиксированной ёмкости: пара вершин на точку и по два треугольника
-        // на сегмент. Лишние точки за ёмкостью отбрасываются, а не переполняют.
-        const size_t n = min(pts.length, routeMeshCap / 2);
+        const auto arc = route.arc;
+        const float baseS = route.arc[0];
+
+        // Граница первого участка приходится на узел окна; если отрезок
+        // пересекает её, строим обе ленты по общим точкам без разрыва.
+        size_t split = 0;
+        while (split < pts.length && arc[split] < retryMinProgress)
+            ++split;
+        if (split > 0 && split < pts.length)
+            ++split;
+
+        buildRibbon(mesh_, route, split, pts.length, baseS);
+        buildRibbon(startMesh_, route, 0, split, baseS);
+    }
+
+    private void buildRibbon(Mesh mesh, const Route route,
+        size_t from, size_t to, float baseS)
+    {
+        const auto pts = route.points;
+        const size_t count = to > from ? to - from : 0;
+        const size_t n = min(count, routeMeshCap / 2);
         if (n < 2)
+        {
+            mesh.indices.length = 0;
+            mesh.dataReady = true;
+            mesh.prepareVAO();
             return;
+        }
 
         const size_t quads = n - 1;
-
         size_t vi;
         size_t ii;
-        const float baseS = route.arc[0];
         foreach (k; 0 .. n)
         {
-            const vec3 p = pts[k];
+            const size_t idx = from + k;
+            const vec3 p = pts[idx];
             // Касательная по соседям: крайние точки берут одностороннюю.
-            const vec3 a = pts[k > 0 ? k - 1 : 0];
-            const vec3 b = pts[k + 1 < n ? k + 1 : n - 1];
+            const vec3 a = pts[idx > 0 ? idx - 1 : 0];
+            const vec3 b = pts[idx + 1 < pts.length ? idx + 1 : pts.length - 1];
             vec3 tan = b - a;
             tan.z = 0.0f;
             const float len = tan.length;
@@ -144,13 +194,13 @@ final class RouteVisualizer
             const vec3 l = base - side * routeCorridorHalfWidth;
             const vec3 r = base + side * routeCorridorHalfWidth;
 
-            mesh_.vertices[vi + 0] = carToScenePos(l);
-            mesh_.vertices[vi + 1] = carToScenePos(r);
-            mesh_.normals[vi + 0] = carToScenePos(frameUp);
-            mesh_.normals[vi + 1] = carToScenePos(frameUp);
-            const float v = route.arc[k] - baseS;
-            mesh_.texcoords[vi + 0] = Vector2f(0.0f, v);
-            mesh_.texcoords[vi + 1] = Vector2f(1.0f, v);
+            mesh.vertices[vi + 0] = carToScenePos(l);
+            mesh.vertices[vi + 1] = carToScenePos(r);
+            mesh.normals[vi + 0] = carToScenePos(frameUp);
+            mesh.normals[vi + 1] = carToScenePos(frameUp);
+            const float v = route.arc[idx] - baseS;
+            mesh.texcoords[vi + 0] = Vector2f(0.0f, v);
+            mesh.texcoords[vi + 1] = Vector2f(1.0f, v);
 
             vi += 2;
         }
@@ -161,12 +211,12 @@ final class RouteVisualizer
             const uint i1 = i0 + 1;
             const uint i2 = i0 + 2;
             const uint i3 = i0 + 3;
-            mesh_.indices[ii++] = [i0, i2, i1];
-            mesh_.indices[ii++] = [i1, i2, i3];
+            mesh.indices[ii++] = [i0, i2, i1];
+            mesh.indices[ii++] = [i1, i2, i3];
         }
 
-        mesh_.dataReady = true;
-        mesh_.calcBoundingBox();
-        mesh_.prepareVAO();
+        mesh.dataReady = true;
+        mesh.calcBoundingBox();
+        mesh.prepareVAO();
     }
 }
