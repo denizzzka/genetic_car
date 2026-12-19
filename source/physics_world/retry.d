@@ -16,8 +16,11 @@ enum double rockSeconds = 0.8;
 /// Сколько метров по маршруту считается выходом из застоя.
 enum double successProgress = 0.5;
 
-/// Сколько секунд даётся на это продвижение.
+/// Сколько секунд даётся на это продвижение при газе.
 enum double progressWindow = 5.0;
+
+/// Раскачка только начинает выкатываться за 5 с, поэтому ей даётся больше.
+enum double rockProgressWindow = 12.0;
 
 /// Попыток на каждом шаге лестницы.
 enum uint triesPerStage = 3;
@@ -235,7 +238,8 @@ struct RetryState
     private void setWindow(T)(T* snap, out double from, out double to)
     {
         from = snap.time;
-        to = snap.time + progressWindow;
+        to = snap.time + (action == RetryAction.rock
+            ? rockProgressWindow : progressWindow);
         releaseStart = from;
         releaseEnd = to;
         ++attempts;
@@ -266,7 +270,8 @@ struct RetryState
     void noteRestore(double now, double progress)
     {
         progressBase = progress;
-        deadline = now + progressWindow;
+        deadline = now + (action == RetryAction.rock
+            ? rockProgressWindow : progressWindow);
     }
 
     /// Откат удался: машина продвинулась по маршруту, а не просто простояла
@@ -449,9 +454,14 @@ unittest
         assert(ways.select(history, snap, releaseStart, releaseEnd));
         assert(ways.action == RetryAction.rock);
         assert(snap.time == 21.0);
+        assert(releaseEnd - releaseStart == rockProgressWindow,
+            "раскачке нужно больше времени, чем обычному газу");
         assert(ways.throttle(releaseStart + 0.1) == gasThrottle);
         assert(ways.throttle(releaseStart + 1.0) == -gasThrottle,
             "вторая половина периода - задний ход");
+        ways.noteRestore(releaseStart, 0.0);
+        assert(!ways.outOfTime(releaseStart + 5.0));
+        assert(ways.outOfTime(releaseStart + 13.0));
     }
     assert(!ways.select(history, snap, releaseStart, releaseEnd),
         "после двенадцати попыток откатов больше нет");
