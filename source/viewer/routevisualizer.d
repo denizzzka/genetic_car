@@ -167,8 +167,15 @@ final class RouteVisualizer
         const size_t n = min(count, routeMeshCap / 2);
         if (n < 2)
         {
-            mesh.indices.length = 0;
+            // Ёмкость меша фиксирована: обнулять длину нельзя, иначе следующая
+            // перестройка пишет в нулевой массив. Пустые треугольники не видны.
+            foreach (ref tri; mesh.indices)
+                tri = [0u, 0u, 0u];
+            mesh.vertices[] = Vector3f(0.0f, 0.0f, 0.0f);
+            mesh.normals[] = carToScenePos(frameUp);
+            mesh.texcoords[] = Vector2f(0.0f, 0.0f);
             mesh.dataReady = true;
+            mesh.calcBoundingBox();
             mesh.prepareVAO();
             return;
         }
@@ -214,6 +221,9 @@ final class RouteVisualizer
             mesh.indices[ii++] = [i0, i2, i1];
             mesh.indices[ii++] = [i1, i2, i3];
         }
+        // Хвост от предыдущего, более длинного окна - вырожденные треугольники.
+        foreach (ref tri; mesh.indices[ii .. $])
+            tri = [0u, 0u, 0u];
 
         mesh.dataReady = true;
         mesh.calcBoundingBox();
