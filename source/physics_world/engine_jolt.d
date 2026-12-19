@@ -404,9 +404,10 @@ final class JoltPhysBody : PhysBody
         JPH_BodyCreationSettings_SetUserData(cs,
             cast(ulong) cast(size_t) cast(void*) this);
         JPH_BodyCreationSettings_SetAllowSleeping(cs, false);
-        // Сцепление и упругость приходят из таблицы ролей в контакт-листендере,
-        // поэтому у тела они нулевые иначе пара перемножилась бы с лишним.
-        JPH_BodyCreationSettings_SetFriction(cs, 0.0f);
+        // Сцепление живёт на теле: Jolt сбрасывает настройки пары к значениям
+        // тел, а слушатель уточняет их только при первом касании.
+        JPH_BodyCreationSettings_SetFriction(cs,
+            role_ == BodyRole.wheel || role_ == BodyRole.ground ? 0.7f : 0.0f);
         JPH_BodyCreationSettings_SetRestitution(cs, 0.0f);
         JPH_BodyCreationSettings_SetLinearDamping(cs, linearDamping_);
         JPH_BodyCreationSettings_SetAngularDamping(cs, angularDamping_.x);

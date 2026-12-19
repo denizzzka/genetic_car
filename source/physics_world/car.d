@@ -667,10 +667,7 @@ final class BuggyPhysics
                 acrossCourse(toTarget), alongCourse(toTarget));
             const float alpha = atan2(sin(yawTarget - yawHeading),
                 cos(yawTarget - yawHeading));
-            const float omegaWant = 2.0f * v * sin(alpha)
-                / max(toTarget.length, 1.0f);
-            cmd = steerGain * alpha
-                + steerRateGain * (omegaWant - master.angularVelocity.z);
+            cmd = steerGain * alpha;
         }
         steerJoint_.targetYaw = clamp(cmd, -steerLimitRad, steerLimitRad);
     }
@@ -1438,7 +1435,7 @@ version (unittest)
             steer.collidable = false; // везёт шарнир и носовые колёса
             steer.gravity = gravityAccel;
             steer.linearDamping = bodyDamping;
-            steer.angularDamping = Vector3f(bodyDamping, bodyDamping, bodyDamping);
+            steer.angularDamping = Vector3f(steerDamping, steerDamping, steerDamping);
             // Инерция сборки как монолита о её габаритах: поперёк стойки — вся
             // поперечина вилки, вдоль стойки — её длина. Ось шарнира — локальная
             // Y, а у плоской вилки поперечные оси равны, поэтому моменты совпадают.
@@ -1802,13 +1799,6 @@ version (unittest)
 
             wheelBodies[i] = wheel;
             wheelNodes[i] = a.node;
-            if (a.kind != AnchorKind.motorWheel)
-            {
-                import physics_world.engineselect : selectedEngine, PhysicsEngine;
-                import physics_world.engine_physx : setPhysXPassiveWheel;
-                if (selectedEngine == PhysicsEngine.physx)
-                    setPhysXPassiveWheel(wheel);
-            }
             // Знак привода — на старте, по «генной» оси: все колёса тянут
             // особь к цели, независимо от разворота оси, и знак больше
             // не пересматривается (текущая ориентация не влияет).
@@ -2145,7 +2135,9 @@ unittest
             physics.settle(dt, 60);
             physics.autoSteer = false;
             physics.steerJoint.targetYaw = 8.0f;
-            physics.settle(dt, 360);
+            // На месте покрышка сцеплением гасит момент 60 Нм; руль проверяем на ходу.
+            foreach (_; 0 .. 360)
+                physics.step(dt, 1.0f);
             assert(abs(physics.steerYaw) <= steerLimitRad + 0.15f,
                 "вилка основателя вышла за предел руля");
             assert(abs(physics.steerYaw) > steerLimitRad * 0.4f,
@@ -2414,3 +2406,4 @@ unittest
     assert(trace(physics) == expected,
         "полный снимок Box3D должен повторять шаги бит-в-бит");
 }
+
