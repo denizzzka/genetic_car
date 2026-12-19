@@ -15,8 +15,6 @@ import genetics.fitness : buggyFitness;
 import genetics.growth : Organism, develop;
 import genetics.selection;
 
-private enum float elitePercent = 5.0f;
-
 /// Ниже этого CV фитнеса популяция считается выродившейся: элит не даём.
 private enum float eliteCvThreshold = 0.05f;
 
@@ -294,10 +292,9 @@ Organism[] buildNextGeneration(Individual[] pop, const EvolutionConfig p,
     Organism[] next;
     next.reserve(EvolutionConfig.populationSize);
 
-    // Элита: лучшие elitePercent% родителей переходят без изменений.
-    const elites = min(EvolutionConfig.populationSize,
-        max(cast(size_t) 1,
-            cast(size_t) (ranked.length * elitePercent / 100.0f)));
+    // Элита: столько лидеров, сколько позволяет разброс фитнеса родителей.
+    // При вырождении элит нет - копировать клонов бессмысленно.
+    const elites = min(pop.length, eliteCount(pop));
     next ~= ranked[0 .. elites].map!(e => Organism(e.chromosome, e.frame)).array;
 
     // Заполнение остальных слотов: родители — все, лучшие первыми, по ним
@@ -382,11 +379,13 @@ unittest
         assert(org.chromosome.alleles.length == org.chromosome.alleleCount,
             "кроссовер и мутации сохраняют число генов");
 
-    // Элита: лучший родитель переходит в следующее поколение без изменений.
+    // При динамической элите лучший сохраняется, только если элита есть.
+    // В поколении клонов разброса нет, поэтому гарантии нет.
     Individual[] ranked = pop.dup;
     sort!((a, b) => a.fitness > b.fitness)(ranked);
-    assert(next[0].chromosome.alleles == ranked[0].chromosome.alleles,
-        "лучший родитель сохраняется в следующее поколение неизменным");
+    if (eliteCount(pop) > 0)
+        assert(next[0].chromosome.alleles == ranked[0].chromosome.alleles,
+            "лучший родитель сохраняется в следующее поколение неизменным");
 }
 unittest
 {
