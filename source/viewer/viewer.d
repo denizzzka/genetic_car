@@ -154,7 +154,7 @@ class BuggyScene: Scene
     /// Секунд реального времени после схода живого заезда: машина моргает
     /// (видима/скрыта) на этой частоте в ожидании переключения по N.
     private double liveFailTime;
-    private enum float liveBlinkHz = 4.0f;
+    private enum float liveBlinkHz = 2.0f;
 
     /// Визуализатор процедурной поверхности (общий shared-кэш с фитнесом).
     private TerrainVisualizer terrainVis;
@@ -887,7 +887,7 @@ class BuggyScene: Scene
         if (liveFailed_)
         {
             // Сход: физика заморожена (машина стоит на месте), остаток заезда
-            // машина моргает 2 Гц до ручного переключения по N.
+            // машина моргает с liveBlinkHz Гц до переключения по N.
             liveFailTime += dt;
             setLiveVisible((cast(int)(liveFailTime * 2.0 * liveBlinkHz) & 1) == 0);
             return;
