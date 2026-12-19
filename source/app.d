@@ -36,6 +36,7 @@ private struct HeadlessOptions
     bool logStats = false;
     string saveBuggyPath;
     string loadBuggyPath;
+    string loadRunPath;
 }
 
 private HeadlessOptions parseHeadless(string[] args)
@@ -77,6 +78,10 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-load-buggy", "--load-buggy":
                 if (i + 1 < args.length)
                     opt.loadBuggyPath = args[++i];
+                break;
+            case "-load-run", "--load-run":
+                if (i + 1 < args.length)
+                    opt.loadRunPath = args[++i];
                 break;
             default:
                 break;
@@ -150,6 +155,22 @@ void main(string[] args)
         enforce(!grown.isNull, "основатель не вырастает в каркас");
         saveBuggy(early.saveBuggyPath, chromosome, grown.get);
         writefln("багги сохранён: %s", early.saveBuggyPath);
+        return;
+    }
+    if (early.loadRunPath.length)
+    {
+        auto run = loadRun(early.loadRunPath);
+        string why;
+        enforce(verifyByRegrow(run.buggy, why),
+            "сохранённый каркас сцены не совпал с выращенным из генома: " ~ why);
+        const vec3 p = run.world.master.position;
+        writefln("сцена загружена: %s", early.loadRunPath);
+        writefln("время=%.2f с, колёс=%d, progressed=%.2f м, reach=%.2f с, "
+            ~ "lateral=%.3f, start=%s", run.world.time, run.world.wheels.length,
+            run.farthest, run.reachTime, run.lateral, run.passedStart);
+        writefln("мастер=(%.2f,%.2f,%.2f), камера=(%.2f,%.2f,%.2f) d=%.2f",
+            p.x, p.y, p.z, run.camera.target.x, run.camera.target.y,
+            run.camera.target.z, run.camera.distance);
         return;
     }
     if (args.canFind("-probe"))

@@ -404,6 +404,75 @@ class BuggyScene: Scene
         writefln("багги загружен: %s", buggyFilePath);
     }
 
+    private string sceneFilePath() @property
+    {
+        return processEnv.get("GCAR_SCENE_FILE", "scene.gcar");
+    }
+
+    /// Shift+K: сохранить текущий заезд вместе с положением камеры.
+    private void saveScene()
+    {
+        if (livePhysics is null || population.length == 0
+            || population[0].frame.isNull)
+        {
+            writefln("нет живого заезда для сохранения сцены");
+            return;
+        }
+        SceneCamera cam;
+        if (freeview !is null)
+        {
+            cam.target = freeview.target;
+            cam.rotation = freeview.rotation;
+            cam.distance = freeview.distanceToTagret;
+        }
+        saveRun(sceneFilePath,
+            makeSavedBuggy(population[0].chromosome, population[0].frame.get),
+            livePhysics.saveState(), 0.0, livePhysics.time,
+            cast(float) livePhysics.routeDistance(), true, cam);
+        writefln("сцена сохранена: %s", sceneFilePath);
+    }
+
+    /// Shift+L: восстановить заезд и камеру; багги остаётся в популяции.
+    private void loadScene()
+    {
+        auto run = loadRun(sceneFilePath);
+        string why;
+        enforce(verifyByRegrow(run.buggy, why),
+            "сохранённый каркас сцены не совпал с выращенным из генома: " ~ why);
+
+        Individual loaded;
+        loaded.chromosome = run.buggy.chromosome;
+        loaded.frame = run.buggy.frame;
+        loaded.fitness = buggyFitness(run.buggy.frame);
+        if (population.length)
+            population[0] = loaded;
+        else
+            population ~= loaded;
+        if (cur.length)
+            cur[0] = loaded;
+
+        if (!visualize_)
+            toggleVisualization();
+        spawnLiveBuggy(run.buggy.frame);
+        if (livePhysics !is null)
+        {
+            livePhysics.restoreState(run.world);
+            liveSimTime = run.world.time;
+            liveTimeDebt = 0.0;
+            if (routeVis !is null)
+                routeVis.rewind(livePhysics.surfaceFocus);
+        }
+        if (freeview !is null)
+        {
+            freeview.setTarget(run.camera.target);
+            freeview.rotation = run.camera.rotation;
+            freeview.distanceToTagret = run.camera.distance;
+        }
+        buildGallery();
+        logGeneration();
+        writefln("сцена загружена: %s", sceneFilePath);
+    }
+
     override void update(Time t)
     {
         super.update(t);
@@ -474,10 +543,22 @@ class BuggyScene: Scene
             toggleVisualization();
         if (eventManager.keyDown[KEY_D])
             toggleDebugSkeleton();
+        const bool shiftHeld = eventManager.keyDown[KEY_LSHIFT]
+            || eventManager.keyDown[KEY_RSHIFT];
         if (eventManager.keyDown[KEY_K])
-            saveCurrentBuggy();
+        {
+            if (shiftHeld)
+                saveScene();
+            else
+                saveCurrentBuggy();
+        }
         if (eventManager.keyDown[KEY_L])
-            loadBuggyIntoPopulation();
+        {
+            if (shiftHeld)
+                loadScene();
+            else
+                loadBuggyIntoPopulation();
+        }
 
 
         if (jobThread !is null)

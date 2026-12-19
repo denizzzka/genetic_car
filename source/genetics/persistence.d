@@ -6,6 +6,11 @@ import std.format : format;
 import std.math : round;
 
 import dlib.math.vector : vec3;
+import dlib.math.quaternion : Quaternionf;
+
+import physics_world.state : WorldSnapshot, BodySnapshot, worldStateVersion;
+import physics_world.route : Route;
+import physics_world.terrain : TerrainConfig;
 
 import frame.frame : Anchor, AnchorKind, Beam, BeamKind, EphemeralBeam,
     Frame, Node, frameError, frameVersion;
@@ -59,9 +64,25 @@ struct SavedBuggy
     ulong frameHash;
 }
 
+/// Собрать багги для встраивания в файл сцены.
+SavedBuggy makeSavedBuggy(Chromosome chromosome, Frame frame)
+{
+    return SavedBuggy(chromosome, frame, growthGrammarVersion,
+        frameFingerprint(frame));
+}
+
 /// Сохранить геном и каркас в файл. Каркас обязателен: при загрузке он
 /// используется напрямую, без `develop`.
 void saveBuggy(string path, const Chromosome chromosome, const Frame frame)
+{
+    ubyte[] bytes;
+    putMagic(bytes);
+    bytes ~= buggyPayload(chromosome, frame);
+    write(path, bytes);
+}
+
+/// Тело файла багги без сигнатуры: общее для одиночного файла и файла сцены.
+private ubyte[] buggyPayload(const Chromosome chromosome, const Frame frame)
 {
     const genomeWhy = chromosomeError(chromosome);
     enforce(genomeWhy is null, "геном: " ~ genomeWhy);
@@ -70,7 +91,6 @@ void saveBuggy(string path, const Chromosome chromosome, const Frame frame)
 
     const ulong hash = frameFingerprint(frame);
     ubyte[] bytes;
-    putMagic(bytes);
     putU32(bytes, buggyFileVersion);
     putU32(bytes, chromosomeVersion);
     putU32(bytes, growthGrammarVersion);
@@ -86,7 +106,7 @@ void saveBuggy(string path, const Chromosome chromosome, const Frame frame)
         static foreach (i; 0 .. segmentGeneCount)
             putF32(bytes, seg.tupleof[i]);
     bytes ~= serializeFrame(frame);
-    write(path, bytes);
+    return bytes;
 }
 
 /// Прочитать багги. Проверяет версии, гены, каркас и хеш; при несовпадении
@@ -96,6 +116,14 @@ SavedBuggy loadBuggy(string path)
     auto raw = cast(ubyte[]) read(path);
     Reader r = Reader(raw);
     enforce(r.u32() == buggyFileMagic, "это не файл багги");
+    auto saved = readBuggyPayload(r);
+    r.expectEnd();
+    return saved;
+}
+
+/// Прочитать тело файла багги; вызывающий сам проверяет сигнатуру и хвост.
+private SavedBuggy readBuggyPayload(ref Reader r)
+{
     const uint fileVersion = r.u32();
     enforce(fileVersion == buggyFileVersion,
         format("версия файла багги %s не поддерживается", fileVersion));
@@ -156,12 +184,253 @@ SavedBuggy loadBuggy(string path)
         a.radius = r.f32();
     }
     frame.motorPower = r.f32();
-    r.expectEnd();
 
     const frameWhy = frameError(frame);
     enforce(frameWhy is null, "каркас: " ~ frameWhy);
     enforce(frameFingerprint(frame) == hash, "хеш каркаса не совпадает");
     return SavedBuggy(chromosome, frame, grammar, hash);
+}
+
+/// Сигнатура файла сцены: "GCSR".
+private enum uint runFileMagic = 0x52534347;
+enum uint runFileVersion = 1;
+
+/// Положение камеры вьюера, сохранённое вместе со сценой.
+struct SceneCamera
+{
+    vec3 target;
+    vec3 rotation;
+    float distance;
+}
+
+/// Один заезд: багги, физическое состояние, прогресс и камера.
+struct SavedRun
+{
+    SavedBuggy buggy;
+    WorldSnapshot world;
+    double farthest;
+    double reachTime;
+    float lateral;
+    bool passedStart;
+    SceneCamera camera;
+}
+
+/// Сохранить сцену: всё, кроме непрозрачного снимка движка (warm start)
+/// и геометрии рельефа - они выводятся из конфига и каркаса.
+void saveRun(string path, const SavedBuggy buggy, const WorldSnapshot world,
+    double farthest, double reachTime, float lateral, bool passedStart,
+    const SceneCamera camera)
+{
+    enforce(world.formatVersion == worldStateVersion,
+        "версия снимка мира не поддерживается");
+    ubyte[] bytes;
+    putU32(bytes, runFileMagic);
+    putU32(bytes, runFileVersion);
+    bytes ~= buggyPayload(buggy.chromosome, buggy.frame);
+    putWorld(bytes, world);
+    putF64(bytes, farthest);
+    putF64(bytes, reachTime);
+    putF32(bytes, lateral);
+    bytes ~= cast(ubyte) passedStart;
+    putVec(bytes, camera.target);
+    putVec(bytes, camera.rotation);
+    putF32(bytes, camera.distance);
+    write(path, bytes);
+}
+
+/// Прочитать сцену. Проверяет те же версии и хэш, что и файл багги.
+SavedRun loadRun(string path)
+{
+    auto raw = cast(ubyte[]) read(path);
+    Reader r = Reader(raw);
+    enforce(r.u32() == runFileMagic, "это не файл сцены");
+    const uint ver = r.u32();
+    enforce(ver == runFileVersion,
+        format("версия файла сцены %s не поддерживается", ver));
+
+    SavedRun res;
+    res.buggy = readBuggyPayload(r);
+    res.world = readWorld(r);
+    res.farthest = r.f64();
+    res.reachTime = r.f64();
+    res.lateral = r.f32();
+    res.passedStart = r.u8() != 0;
+    res.camera.target = readVec(r);
+    res.camera.rotation = readVec(r);
+    res.camera.distance = r.f32();
+    r.expectEnd();
+    return res;
+}
+
+private void putVec(ref ubyte[] bytes, const vec3 v)
+{
+    putF32(bytes, v.x);
+    putF32(bytes, v.y);
+    putF32(bytes, v.z);
+}
+
+private vec3 readVec(ref Reader r)
+{
+    return vec3(r.f32(), r.f32(), r.f32());
+}
+
+private void putBody(ref ubyte[] bytes, const BodySnapshot b)
+{
+    putVec(bytes, b.position);
+    putF32(bytes, b.orientation.w);
+    putF32(bytes, b.orientation.x);
+    putF32(bytes, b.orientation.y);
+    putF32(bytes, b.orientation.z);
+    putVec(bytes, b.velocity);
+    putVec(bytes, b.angularVelocity);
+}
+
+private BodySnapshot readBody(ref Reader r)
+{
+    BodySnapshot b;
+    b.position = readVec(r);
+    b.orientation.w = r.f32();
+    b.orientation.x = r.f32();
+    b.orientation.y = r.f32();
+    b.orientation.z = r.f32();
+    b.velocity = readVec(r);
+    b.angularVelocity = readVec(r);
+    return b;
+}
+
+private void putTerrainConfig(ref ubyte[] bytes, const TerrainConfig c)
+{
+    putU32(bytes, cast(uint) c.seed);
+    putF32(bytes, c.tileSize);
+    putU32(bytes, c.cells);
+    putF32(bytes, c.rampLength);
+    putF32(bytes, c.baseAmplitude);
+    putF32(bytes, c.maxAmplitude);
+    putF32(bytes, c.baseFrequency);
+    putF32(bytes, c.maxFrequency);
+    putF32(bytes, c.detailAmplitude);
+    putF32(bytes, c.detailFrequency);
+    putF32(bytes, c.mountainAmplitude);
+    putF32(bytes, c.mountainFrequency);
+    putU32(bytes, c.mountainOctaves);
+    putU32(bytes, c.mainOctaves);
+    putU32(bytes, c.detailOctaves);
+    putF32(bytes, c.lacunarity);
+    putF32(bytes, c.gain);
+    putU64(bytes, cast(ulong) c.cacheCap);
+}
+
+private TerrainConfig readTerrainConfig(ref Reader r)
+{
+    TerrainConfig c;
+    c.seed = cast(int) r.u32();
+    c.tileSize = r.f32();
+    c.cells = r.u32();
+    c.rampLength = r.f32();
+    c.baseAmplitude = r.f32();
+    c.maxAmplitude = r.f32();
+    c.baseFrequency = r.f32();
+    c.maxFrequency = r.f32();
+    c.detailAmplitude = r.f32();
+    c.detailFrequency = r.f32();
+    c.mountainAmplitude = r.f32();
+    c.mountainFrequency = r.f32();
+    c.mountainOctaves = r.u32();
+    c.mainOctaves = r.u32();
+    c.detailOctaves = r.u32();
+    c.lacunarity = r.f32();
+    c.gain = r.f32();
+    c.cacheCap = cast(size_t) r.u64();
+    return c;
+}
+
+private void putRoute(ref ubyte[] bytes, const Route r)
+{
+    putU32(bytes, cast(uint) r.points.length);
+    foreach (p; r.points)
+        putVec(bytes, p);
+    putU32(bytes, cast(uint) r.arc.length);
+    foreach (s; r.arc)
+        putF32(bytes, s);
+    putF32(bytes, r.baseS);
+    putU32(bytes, cast(uint) r.nextSegment);
+    putVec(bytes, r.tailHeading);
+    putU32(bytes, cast(uint) r.cursor);
+}
+
+private Route readRoute(ref Reader r)
+{
+    Route route;
+    const uint n = r.u32();
+    route.points = new vec3[n];
+    foreach (ref p; route.points)
+        p = readVec(r);
+    const uint m = r.u32();
+    route.arc = new float[m];
+    foreach (ref s; route.arc)
+        s = r.f32();
+    route.baseS = r.f32();
+    route.nextSegment = r.u32();
+    route.tailHeading = readVec(r);
+    route.cursor = r.u32();
+    return route;
+}
+
+private void putWorld(ref ubyte[] bytes, const WorldSnapshot w)
+{
+    putU32(bytes, w.formatVersion);
+    putBody(bytes, w.master);
+    bytes ~= cast(ubyte) w.hasSteer;
+    if (w.hasSteer)
+        putBody(bytes, w.steer);
+    putU32(bytes, cast(uint) w.wheels.length);
+    foreach (wheel; w.wheels)
+        putBody(bytes, wheel);
+    putF32(bytes, w.steerTargetYaw);
+    bytes ~= cast(ubyte) w.autoSteer;
+    putF64(bytes, w.stallTime);
+    putF64(bytes, w.forwardTravel);
+    putF64(bytes, w.time);
+    putF32(bytes, w.lastThrottle);
+    bytes ~= cast(ubyte) w.hasTerrain;
+    if (w.hasTerrain)
+        putTerrainConfig(bytes, w.terrainConfig);
+    bytes ~= cast(ubyte) w.hasTerrainWindow;
+    putU32(bytes, cast(uint) w.groundTx);
+    putU32(bytes, cast(uint) w.groundTy);
+    putRoute(bytes, w.route);
+}
+
+private WorldSnapshot readWorld(ref Reader r)
+{
+    WorldSnapshot w;
+    w.formatVersion = r.u32();
+    enforce(w.formatVersion == worldStateVersion,
+        "версия снимка мира в файле не поддерживается");
+    w.master = readBody(r);
+    w.hasSteer = r.u8() != 0;
+    if (w.hasSteer)
+        w.steer = readBody(r);
+    const uint n = r.u32();
+    w.wheels = new BodySnapshot[n];
+    foreach (ref wheel; w.wheels)
+        wheel = readBody(r);
+    w.steerTargetYaw = r.f32();
+    w.autoSteer = r.u8() != 0;
+    w.stallTime = r.f64();
+    w.forwardTravel = r.f64();
+    w.time = r.f64();
+    w.lastThrottle = r.f32();
+    w.hasTerrain = r.u8() != 0;
+    if (w.hasTerrain)
+        w.terrainConfig = readTerrainConfig(r);
+    w.hasTerrainWindow = r.u8() != 0;
+    w.groundTx = cast(int) r.u32();
+    w.groundTy = cast(int) r.u32();
+    w.route = readRoute(r);
+    w.hasEngineSnapshot = false;
+    w.engineSnapshot = null;
+    return w;
 }
 
 /// Проверить сохранённый каркас повторным выращиванием из генома.
@@ -297,6 +566,18 @@ private void putF32(ref ubyte[] bytes, float v)
     putU32(bytes, bits.u);
 }
 
+private void putF64(ref ubyte[] bytes, double v)
+{
+    union Bits
+    {
+        double f;
+        ulong u;
+    }
+    Bits bits;
+    bits.f = v;
+    putU64(bytes, bits.u);
+}
+
 private struct Reader
 {
     const(ubyte)[] data;
@@ -335,6 +616,18 @@ private struct Reader
         }
         Bits bits;
         bits.u = u32();
+        return bits.f;
+    }
+
+    double f64()
+    {
+        union Bits
+        {
+            double f;
+            ulong u;
+        }
+        Bits bits;
+        bits.u = u64();
         return bits.f;
     }
 
@@ -502,4 +795,55 @@ unittest
             loaded.chromosome = childLoaded.chromosome;
         }
     }
+}
+
+unittest
+{
+    import std.file : exists, remove;
+    import genetics.growth : develop;
+    import genetics.initial_data : startChromosome;
+    import physics_world.car : Buggy, BuggyPhysics;
+    import physics_world.physics : placedFrame;
+    import physics_world.terrain : sharedTerrain;
+
+    enum string path = "/tmp/opencode/scene-roundtrip.gcar";
+    scope (exit)
+        if (exists(path))
+            remove(path);
+
+    auto chromosome = startChromosome();
+    auto grown = develop(chromosome);
+    assert(!grown.isNull);
+    Frame frame = grown.get;
+
+    auto physics = new BuggyPhysics(new Buggy(placedFrame(frame)),
+        sharedTerrain());
+    scope (exit) physics.dispose();
+    physics.settle(1.0 / 60.0, 30);
+    const auto world = physics.saveState();
+
+    SceneCamera camera;
+    camera.target = vec3(1.0f, -2.0f, 3.0f);
+    camera.rotation = vec3(15.0f, -30.0f, 0.0f);
+    camera.distance = 17.5f;
+
+    auto saved = SavedBuggy(chromosome, frame, growthGrammarVersion,
+        frameFingerprint(frame));
+    saveRun(path, saved, world, 12.5, 3.0, 0.2f, true, camera);
+    const auto loaded = loadRun(path);
+
+    assert(loaded.world.wheels.length == world.wheels.length,
+        "число колёс сцены не совпало");
+    assert(loaded.world.master.position == world.master.position,
+        "положение мастера не пережило файл");
+    assert(loaded.world.route.points == world.route.points,
+        "маршрут сцены не пережил файл");
+    assert(loaded.world.time == world.time, "время сцены не пережило файл");
+    assert(loaded.farthest == 12.5 && loaded.passedStart,
+        "прогресс заезда не пережил файл");
+    assert(loaded.camera.target == camera.target
+        && loaded.camera.distance == camera.distance,
+        "камера не пережила файл");
+    assert(frameFingerprint(loaded.buggy.frame) == saved.frameHash,
+        "каркас сцены не пережил файл");
 }
