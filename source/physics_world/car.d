@@ -1830,6 +1830,19 @@ version (unittest)
 /// Вердикт заезда
 RunOutcome runFailure(BuggyPhysics physics)
 {
+    // Переворот: крен или тангаж рамы от стартовой вертикали. Проверяем
+    // первым, иначе перевернувшаяся машина успеет уйти в застой и сход
+    // считается застоем, а не переворотом.
+    const vec3 up = physics.bodyUp();
+    if (isFinite(up.x) && isFinite(up.y) && isFinite(up.z))
+    {
+        const float h = heightOf(up);
+        const float rollDeg = abs(atan2(acrossCourse(up), h)) * 180.0f / PI;
+        const float pitchDeg = abs(atan2(alongCourse(up), h)) * 180.0f / PI;
+        if (rollDeg >= maxTiltDegrees || pitchDeg >= maxTiltDegrees)
+            return RunOutcome.rolledOver;
+    }
+
     // Застой по курсу: без набега вперёд с последней продвинутой точки
     // столько секунд подряд — это тоже сход с дистанции.
     if (physics.stallTime() > stallSeconds)
@@ -1841,14 +1854,6 @@ RunOutcome runFailure(BuggyPhysics physics)
     const wheels = physics.wheelStates();
     if (wheels.length == 0)
         return RunOutcome.noWheels;
-
-    // Переворот заезд не обрывает: без финиша машина может встать на колёса
-    // и поехать дальше. Сход дают застой, земля и контакты.
-    // const vec3 up = physics.bodyUp();
-    // const float rollDeg = abs(atan2(acrossCourse(up), heightOf(up))) * 180.0f / PI;
-    // const float pitchDeg = abs(atan2(alongCourse(up), heightOf(up))) * 180.0f / PI;
-    // if (rollDeg > maxTiltDegrees || pitchDeg > maxTiltDegrees)
-    //     return RunOutcome.rolledOver;
 
     foreach (wi, s; wheels)
     {
@@ -1986,25 +1991,36 @@ unittest
 
 unittest
 {
-    // Переворот ловится по наклону рамы. `bodyUp` — вектор «рама над
-    // колёсами», а не ось фантомного тела: у того тела локальные оси не
-    // совпадают с базисом каркаса, и мерить крен по нему бессмысленно.
+    // Переворот: 90° по крену или тангажу - сход, 80° - ещё нет. `bodyUp` —
+    // вектор «рама над колёсами», а не ось фантомного тела: у того тела локальные
+    // оси не совпадают с базисом каркаса, и мерить крен по нему бессмысленно.
     const double dt = 1.0 / 60.0;
-    const float uprightZ = cos(maxTiltDegrees * PI / 180.0f);
-
     auto physics = new BuggyPhysics(new Buggy(placedFrame(uprightStubFrame())));
     scope (exit) physics.dispose();
     physics.settle(dt, 60);
-    assert(heightOf(physics.bodyUp) > uprightZ,
+    assert(heightOf(physics.bodyUp) > cos(45.0f * PI / 180.0f),
         "усевшаяся машина стоит вертикально");
 
-    // Кладём раму набок: переворот больше не обрывает заезд сам по себе.
-    Quaternionf tilt = rotationBetween(frameUp, frameRight);
-    physics.masterBody.worldTransform(
-        tilt.rotate(physics.masterBody.worldPosition),
-        tilt * physics.masterBody.worldRotation);
+    void tiltTo(const vec3 dir)
+    {
+        Quaternionf q = rotationBetween(frameUp, dir);
+        physics.masterBody.worldTransform(physics.masterBody.worldPosition, q);
+    }
+    const float a80 = 80.0f * PI / 180.0f;
+
+    tiltTo(frameUp * cos(a80) + frameRight * sin(a80));
     assert(runFailure(physics) != RunOutcome.rolledOver,
-        "перевёрнутая рама не обрывает заезд по одному лишь наклону");
+        "80° крена ещё не переворот");
+    tiltTo(frameRight);
+    assert(runFailure(physics) == RunOutcome.rolledOver,
+        "90° крена - переворот");
+
+    tiltTo(frameUp * cos(a80) + frameForward * sin(a80));
+    assert(runFailure(physics) != RunOutcome.rolledOver,
+        "80° тангажа ещё не переворот");
+    tiltTo(frameForward);
+    assert(runFailure(physics) == RunOutcome.rolledOver,
+        "90° тангажа - переворот");
 }
 
 unittest

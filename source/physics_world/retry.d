@@ -15,7 +15,8 @@ enum uint startAttemptLimit = 3;
 bool retryable(RunOutcome why)
 {
     return why == RunOutcome.beamGround || why == RunOutcome.cabinGround
-        || why == RunOutcome.stalled || why == RunOutcome.offCourse;
+        || why == RunOutcome.stalled || why == RunOutcome.offCourse
+        || why == RunOutcome.rolledOver;
 }
 
 /// Что делает откат в своём окне.
@@ -161,6 +162,7 @@ unittest
     assert(retryable(RunOutcome.cabinGround));
     assert(retryable(RunOutcome.stalled));
     assert(retryable(RunOutcome.offCourse));
+    assert(retryable(RunOutcome.rolledOver));
     assert(!retryable(RunOutcome.frameBroke));
 
     struct Slot
