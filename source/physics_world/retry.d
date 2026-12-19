@@ -25,8 +25,12 @@ enum double rockProgressWindow = 12.0;
 /// Попыток на каждом шаге лестницы.
 enum uint triesPerStage = 3;
 
-/// Общий бюджет откатов на заезд: 5 шагов по 3 попытки.
+/// Бюджет откатов одного застревания: 5 шагов по 3 попытки. Сбрасывается,
+/// когда машина проехала 0.5 м от точки восстановления.
 enum uint retryBudget = 5 * triesPerStage;
+
+/// Предел всех откатов за заезд: защита от бесконечных повторов.
+enum uint maxTotalRetries = 100;
 
 /// Скорость, с которой заезд считается разогнавшимся, м/с.
 enum double calmMinSpeed = 1.0;
@@ -114,6 +118,7 @@ struct RetryState
     private double stableSince_ = -1.0;
     private uint stageTries_;
     private uint retriesUsed;
+    private uint totalRetries;
     private RunOutcome lastWhy;
 
     /// Наблюдение за заездом: дождаться стабильной скорости, затем замерить
@@ -208,7 +213,8 @@ struct RetryState
     {
         static assert(is(H.Value == T),
             "снимок должен быть типом значения истории");
-        if (!active || retriesUsed >= retryBudget || !calibrated())
+        if (!active || retriesUsed >= retryBudget
+            || totalRetries >= maxTotalRetries || !calibrated())
         {
             active = false;
             return false;
@@ -275,6 +281,7 @@ struct RetryState
         releaseEnd = to;
         ++attempts;
         ++retriesUsed;
+        ++totalRetries;
     }
 
     /// Газ на попытке: стратегия действия внутри окна, вне окна - базовый.
@@ -333,6 +340,7 @@ struct RetryState
         action = RetryAction.release;
         stage = RetryStage.inPlace;
         stageTries_ = 0;
+        retriesUsed = 0;
         progressBase = 0.0;
         deadline = 0.0;
         failProgress_ = 0.0;
@@ -396,6 +404,26 @@ unittest
     }
     assert(!retry.select(history, snap, from, to), "бюджет 15 исчерпан");
     assert(!retry.active);
+
+    // После проезда 0.5 м бюджет шагов сбрасывается, общий счётчик - нет.
+    retry.active = true;
+    retry.noteRestore(20.0, 40.0);
+    assert(retry.succeeded(40.6));
+    retry.reset();
+    assert(retry.totalRetries == retryBudget);
+    retry.beginFailure(RunOutcome.stalled, 21.0, 45.0);
+    foreach (_; 0 .. retryBudget)
+        assert(retry.select(history, snap, from, to));
+    assert(!retry.select(history, snap, from, to));
+    assert(retry.totalRetries == 2 * retryBudget);
+
+    // Общий предел останавливает откаты даже после сброса бюджета.
+    retry.reset();
+    retry.totalRetries = maxTotalRetries - 1;
+    retry.beginFailure(RunOutcome.stalled, 22.0, 50.0);
+    assert(retry.select(history, snap, from, to));
+    assert(!retry.select(history, snap, from, to),
+        "общий счётчик 100 откатов исчерпан");
 
     // Застой начинается с газа, касание - со сброса.
     RetryState stall;
