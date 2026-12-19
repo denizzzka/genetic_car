@@ -14,7 +14,38 @@ import genetics.chromosome : Chromosome, SegmentGenes, alleles,
 import genetics.growth : develop, growthGrammarVersion;
 
 /// Версия файла багги: старая версия не читается молча.
-enum uint buggyFileVersion = 1;
+enum uint buggyFileVersion = 2;
+
+/// Исходники, от которых зависит выращивание потомков загруженного генома.
+/// Хэш по ним ловит изменение кода, даже если кто-то забыл поднять версию.
+private enum string[] growthSources = [
+    import("source/genetics/chromosome.d"),
+    import("source/genetics/growth.d"),
+    import("source/genetics/founder_tuning.d"),
+    import("source/genetics/initial_data.d"),
+    import("source/genetics/selection.d"),
+    import("source/genetics/generation.d"),
+    import("source/frame/frame.d"),
+    import("source/physics_world/wheel.d"),
+    import("source/physics_world/physics.d"),
+];
+
+private ulong growthFingerprintCalc()
+{
+    ulong h = 1469598103934665603UL;
+    foreach (src; growthSources)
+    {
+        foreach (c; src)
+        {
+            h ^= c;
+            h *= 1099511628211UL;
+        }
+    }
+    return h;
+}
+
+/// Отпечаток всего кода, влияющего на разворачивание генов в каркас.
+enum ulong growthFingerprint = growthFingerprintCalc();
 
 /// "GCAR" в little-endian.
 private enum uint buggyFileMagic = 0x52414347;
@@ -48,6 +79,7 @@ void saveBuggy(string path, const Chromosome chromosome, const Frame frame)
     putU32(bytes, cast(uint) segmentGeneCount);
     putU32(bytes, cast(uint) chromosome.segments.length);
     putU64(bytes, hash);
+    putU64(bytes, growthFingerprint);
     static foreach (i; 0 .. speciesGeneCount)
         putF32(bytes, chromosome.species.tupleof[i]);
     foreach (seg; chromosome.segments)
@@ -82,6 +114,9 @@ SavedBuggy loadBuggy(string path)
         "раскладка генов не совпадает с текущей");
     const uint phases = r.u32();
     const ulong hash = r.u64();
+    const ulong fingerprint = r.u64();
+    enforce(fingerprint == growthFingerprint,
+        "код выращивания багги изменился - файл из другой версии программы");
 
     Chromosome chromosome;
     static foreach (i; 0 .. speciesGeneCount)
@@ -348,4 +383,56 @@ unittest
     Chromosome bad = startChromosome();
     bad.species.beamRadius = 1.0f;
     assertThrown!Exception(saveBuggy(path, bad, frame));
+}
+
+unittest
+{
+    import std.file : exists, remove;
+    import std.random : Random;
+    import std.typecons : Nullable;
+    import genetics.growth : develop;
+    import genetics.initial_data : startChromosome;
+    import genetics.selection : EvolutionConfig;
+    import genetics.generation : tryCreateViableMutant;
+
+    enum string path = "/tmp/opencode/buggy-evolution.gcar";
+    scope (exit)
+        if (exists(path))
+            remove(path);
+
+    const chromosome = startChromosome();
+    const grown = develop(chromosome);
+    assert(!grown.isNull);
+    saveBuggy(path, chromosome, grown.get);
+    auto loaded = loadBuggy(path);
+
+    auto rnd = Random(42);
+    auto child = tryCreateViableMutant(loaded.chromosome,
+        EvolutionConfig.init, rnd, Nullable!Frame(loaded.frame));
+    assert(!child.frame.isNull, "загруженный багги должен давать потомство");
+}
+
+unittest
+{
+    import std.exception : assertThrown;
+    import std.file : exists, read, remove, write;
+    import genetics.growth : develop;
+    import genetics.initial_data : startChromosome;
+
+    enum string path = "/tmp/opencode/buggy-fingerprint.gcar";
+    scope (exit)
+        if (exists(path))
+            remove(path);
+
+    const chromosome = startChromosome();
+    const grown = develop(chromosome);
+    assert(!grown.isNull);
+    saveBuggy(path, chromosome, grown.get);
+    assert(loadBuggy(path).grammarVersion == growthGrammarVersion);
+
+    // Хэш кода выращивания лежит сразу после хэша каркаса: 4+4+4+4+4+4+4+4+8 = 40.
+    auto raw = cast(ubyte[]) read(path);
+    raw[40] ^= 0xFF;
+    write(path, raw);
+    assertThrown!Exception(loadBuggy(path));
 }

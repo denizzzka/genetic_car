@@ -12,6 +12,8 @@ dependency "box3d" version="~>1.2.0"
 // Кабина вшивается в бинарник строковым import("driver_seat_boundary.obj")
 // в frame.cockpit; кортеж разрешается из assets на этапе компиляции.
 stringImportPaths "assets"
+// Хэш кода выращивания берется CTFE-импортом исходников (см. genetics.persistence).
+stringImportPaths "."
 
 // Бандловые libSDL2*, libnewton.so, libjoltc.so и libdg*.so лежат рядом с
 // бинарником. RUNPATH $ORIGIN даёт dlopen их без LD_LIBRARY_PATH - и при dub run,

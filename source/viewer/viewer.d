@@ -13,6 +13,7 @@ import std.array : array;
 import std.random;
 import std.datetime.stopwatch: StopWatch, AutoStart;
 import std.stdio : writefln;
+import std.process : processEnv = environment;
 import frame.frame;
 import frame.frame : frameForward = forward, frameUp = up;
 import frame.cockpit : loadCockpit;
@@ -364,11 +365,50 @@ class BuggyScene: Scene
         stats_ = GenerationStats.init;
     }
 
+    private string buggyFilePath() @property
+    {
+        return processEnv.get("GCAR_BUGGY_FILE", "buggy.gcar");
+    }
+
+    /// K: сохранить лучшего индивида текущего поколения вместе с геномом.
+    private void saveCurrentBuggy()
+    {
+        if (population.length == 0 || population[0].frame.isNull)
+            return;
+        saveBuggy(buggyFilePath, population[0].chromosome,
+            population[0].frame.get);
+        writefln("багги сохранён: %s", buggyFilePath);
+    }
+
+    /// L: загрузить багги и поставить его в популяцию - дальше он участвует
+    /// в отборе и эволюционирует наравне с остальными.
+    private void loadBuggyIntoPopulation()
+    {
+        auto saved = loadBuggy(buggyFilePath);
+        string why;
+        if (!verifyByRegrow(saved, why))
+            writefln("внимание: сохранённый каркас не совпал с выращенным: %s", why);
+
+        Individual loaded;
+        loaded.chromosome = saved.chromosome;
+        loaded.frame = saved.frame;
+        loaded.fitness = buggyFitness(saved.frame);
+        if (population.length)
+            population[0] = loaded;
+        else
+            population ~= loaded;
+        if (cur.length)
+            cur[0] = loaded;
+        buildGallery();
+        logGeneration();
+        writefln("багги загружен: %s", buggyFilePath);
+    }
+
     override void update(Time t)
     {
         super.update(t);
-        import std.process : environment;
-        if (environment.get("PX_FPS") == "1")
+        import std.process : processEnv = environment;
+        if (processEnv.get("PX_FPS") == "1")
         {
             ++fpsFrames_;
             if (fpsFrames_ == 1)
@@ -434,6 +474,10 @@ class BuggyScene: Scene
             toggleVisualization();
         if (eventManager.keyDown[KEY_D])
             toggleDebugSkeleton();
+        if (eventManager.keyDown[KEY_K])
+            saveCurrentBuggy();
+        if (eventManager.keyDown[KEY_L])
+            loadBuggyIntoPopulation();
 
 
         if (jobThread !is null)

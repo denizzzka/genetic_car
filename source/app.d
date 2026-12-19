@@ -6,6 +6,7 @@ import physics_world;
 
 import genetics;
 import std.algorithm: canFind;
+import std.exception : enforce;
 import std.datetime.stopwatch: StopWatch, AutoStart;
 import std.random : Random;
 import std.conv : to;
@@ -33,6 +34,8 @@ private struct HeadlessOptions
     size_t threads = 0;
     bool logPhysics = false;
     bool logStats = false;
+    string saveBuggyPath;
+    string loadBuggyPath;
 }
 
 private HeadlessOptions parseHeadless(string[] args)
@@ -67,6 +70,14 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-stats", "--stats":
                 opt.logStats = true;
                 break;
+            case "-save-buggy", "--save-buggy":
+                if (i + 1 < args.length)
+                    opt.saveBuggyPath = args[++i];
+                break;
+            case "-load-buggy", "--load-buggy":
+                if (i + 1 < args.length)
+                    opt.loadBuggyPath = args[++i];
+                break;
             default:
                 break;
         }
@@ -88,7 +99,17 @@ private void runHeadless(const HeadlessOptions opt)
         selectedEngineName, opt.generations, opt.seed, opt.simulateSeconds,
         opt.logPhysics ? ", лог по особям" : "");
 
-    auto cur = evaluatePopulation(seedPopulation(EvolutionConfig.populationSize), cfg);
+    auto seeds = seedPopulation(EvolutionConfig.populationSize);
+    if (opt.loadBuggyPath.length)
+    {
+        auto saved = loadBuggy(opt.loadBuggyPath);
+        string why;
+        if (!verifyByRegrow(saved, why))
+            writefln("внимание: сохранённый каркас не совпал с выращенным: %s", why);
+        seeds[0] = saved.chromosome;
+        writefln("багги загружен: %s", opt.loadBuggyPath);
+    }
+    auto cur = evaluatePopulation(seeds, cfg);
     auto rnd = Random(cast(uint) opt.seed);
 
     StopWatch sw = StopWatch(AutoStart.yes);
@@ -121,6 +142,16 @@ private void runHeadless(const HeadlessOptions opt)
 void main(string[] args)
 {
     args = selectEngine(args);
+    const auto early = parseHeadless(args);
+    if (early.saveBuggyPath.length)
+    {
+        const auto chromosome = startChromosome();
+        const auto grown = develop(chromosome);
+        enforce(!grown.isNull, "основатель не вырастает в каркас");
+        saveBuggy(early.saveBuggyPath, chromosome, grown.get);
+        writefln("багги сохранён: %s", early.saveBuggyPath);
+        return;
+    }
     if (args.canFind("-probe"))
     {
         import physics_world.engineselect : defaultEngine, PhysicsEngine;
