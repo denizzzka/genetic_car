@@ -47,10 +47,6 @@ enum RetryStage
     rocking,
 }
 
-/// Если снимок - самый первый (t≈0), старее брать нечего. вместо этого
-/// разрешаем ещё две попытки старта с полным газом.
-enum uint startAttemptLimit = 3;
-
 /// Сходы, которые имеет смысл лечить откатом.
 bool retryable(RunOutcome why)
 {
@@ -75,13 +71,11 @@ enum RetryAction
 /**
  * Политика отката при сходе. `T` - время последнего схода.
  *
- * Первая попытка берёт снимок не позже `T - lead` и меняет газ с
- * `T - lead` до `T + hold`: при касании земли отпускает до нуля, при застое
- * даёт полный. Следующая попытка берёт снимок старее и держит окно от него,
- * чтобы машина подошла медленнее или успела разогнаться. Успех - продвижение
- * по маршруту на `successProgress` метров за `progressWindow` секунд; если
- * его нет, на той же точке пробуются импульс и раскачивание, затем берётся
- * более старый снимок. Кончились - сход остаётся окончательным.
+ * Лестница одинакова для всех сходов: на месте (сброс газа при касании
+ * земли или газ при застое), откат на 1 с, откат на 5 с и раскачивание - по
+ * три попытки на шаг. Успех - продвижение по маршруту на `successProgress`
+ * метров за `progressWindow` секунд. Бюджет в 12 откатов общий на заезд;
+ * кончился - сход остаётся окончательным.
  */
 struct RetryState
 {
@@ -98,10 +92,6 @@ struct RetryState
     RetryAction action;
     RetryStage stage;
 
-    private double lead_;
-    private double cursor_;
-    private bool first_;
-    private uint startAttempts_;
     private double progressBase;
     private double deadline;
     private double savedSnapTime;
@@ -115,27 +105,17 @@ struct RetryState
     void beginFailure(RunOutcome why, double now)
     {
         lastWhy = why;
-        if (why != RunOutcome.stalled)
-            action = RetryAction.release;
         if (!active)
         {
             active = true;
             attempts = 0;
             failTime = now;
             stuckTime_ = now;
-            stage = why == RunOutcome.stalled
-                ? RetryStage.inPlace : RetryStage.backOne;
+            stage = RetryStage.inPlace;
             stageTries_ = 0;
-            first_ = true;
-            startAttempts_ = 0;
-            lead_ = lead;
-            cursor_ = now - lead;
         }
         else
-        {
             failTime = now;
-            first_ = false;
-        }
     }
 
     /// Выбрать снимок и окно действия. Восстановление мира и внешнего
@@ -150,46 +130,13 @@ struct RetryState
             active = false;
             return false;
         }
-        if (lastWhy == RunOutcome.stalled)
-            return selectStall(history, snapshot, releaseStart, releaseEnd);
-
-        auto snap = history.latestBefore(cursor_);
-        if (snap is null && first_)
-            snap = history.oldest();
-        if (snap is null)
-        {
-            active = false;
-            return false;
-        }
-
-        const double snapTime = snap.time;
-        savedSnapTime = snapTime;
-        releaseStart = first_ ? max(snapTime, failTime - lead_) : snapTime;
-        releaseEnd = failTime + hold;
-        if (snapTime <= 0.05 && action == RetryAction.release)
-        {
-            if (startAttempts_ >= startAttemptLimit)
-            {
-                active = false;
-                return false;
-            }
-            ++startAttempts_;
-            action = RetryAction.gas;
-            cursor_ = 0.0;
-        }
-        else
-            cursor_ = snapTime - 1e-6;
-        this.releaseStart = releaseStart;
-        this.releaseEnd = releaseEnd;
-        ++attempts;
-        ++retriesUsed;
-        snapshot = cast(T*) snap;
-        return true;
+        return selectLadder(history, snapshot, releaseStart, releaseEnd);
     }
 
-    /// Лестница застоя: три попытки газа на месте, три после отката на 1 с,
-    /// три после отката на 5 с и три раскачивания на месте застревания.
-    private bool selectStall(H, T)(ref H history, out T* snapshot,
+    /// Лестница способов: сброс газа или газ на месте, откат на 1 с, откат на
+    /// 5 с и раскачивание - по три попытки на шаг. Для застоя первый шаг - газ,
+    /// для касаний - сброс, дальше способы одинаковые.
+    private bool selectLadder(H, T)(ref H history, out T* snapshot,
         out double releaseStart, out double releaseEnd)
     {
         if (stage == RetryStage.rocking && stageTries_ >= triesPerStage)
@@ -197,21 +144,24 @@ struct RetryState
             active = false;
             return false;
         }
-        action = stage == RetryStage.rocking
-            ? RetryAction.rock : RetryAction.gas;
         double target;
         final switch (stage)
         {
             case RetryStage.inPlace:
+                action = lastWhy == RunOutcome.stalled
+                    ? RetryAction.gas : RetryAction.release;
                 target = stuckTime_ - 1e-6;
                 break;
             case RetryStage.backOne:
+                action = RetryAction.gas;
                 target = stuckTime_ - lead - 1e-6;
                 break;
             case RetryStage.backFive:
+                action = RetryAction.gas;
                 target = stuckTime_ - stallLead - 1e-6;
                 break;
             case RetryStage.rocking:
+                action = RetryAction.rock;
                 target = stuckTime_ - 1e-6;
                 break;
         }
@@ -312,10 +262,6 @@ struct RetryState
         releaseStart = 0.0;
         releaseEnd = 0.0;
         action = RetryAction.release;
-        lead_ = 0.0;
-        cursor_ = 0.0;
-        first_ = false;
-        startAttempts_ = 0;
         progressBase = 0.0;
         deadline = 0.0;
         savedSnapTime = 0.0;
@@ -352,54 +298,44 @@ unittest
     foreach (i; 0 .. 4)
         history.capture(Slot(5.0 * i, cast(int) (5.0 * i)), 5.0 * i);
 
+    // Касание земли проходит всю лестницу способов: сброс газа, газ после
+    // отката на 1 с, газ после 5 с и раскачивание - по три попытки на шаг.
     RetryState r;
-    r.beginFailure(RunOutcome.beamGround, 12.0);
+    r.beginFailure(RunOutcome.cabinGround, 12.0);
     Slot* snap;
     double releaseStart, releaseEnd;
-    assert(r.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 10, "первый откат - снимок не позже T-1");
-    assert(releaseStart == 11.0 && releaseEnd == 13.0);
-    assert(r.attempts == 1);
-    assert(r.throttle(10.5) == baseThrottle);
-    assert(r.throttle(11.5) == 0.0f);
-    assert(r.throttle(13.0) == baseThrottle);
-    r.noteRestore(12.0, 0.0);
-    assert(!r.succeeded(0.4));
-    assert(r.succeeded(0.6));
+    static const RetryStage[4] stages = [
+        RetryStage.inPlace, RetryStage.backOne,
+        RetryStage.backFive, RetryStage.rocking];
+    static const RetryAction[4] acts = [
+        RetryAction.release, RetryAction.gas,
+        RetryAction.gas, RetryAction.rock];
+    foreach (i; 0 .. retryBudget)
+    {
+        assert(r.stage == stages[i / triesPerStage]);
+        assert(r.select(history, snap, releaseStart, releaseEnd));
+        assert(r.action == acts[i / triesPerStage]);
+    }
+    assert(!r.select(history, snap, releaseStart, releaseEnd),
+        "бюджет откатов исчерпан");
+    assert(!r.active);
 
-    r.beginFailure(RunOutcome.beamGround, 12.5);
-    assert(r.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 5, "следующий откат уходит старее");
-    assert(releaseStart == 5.0 && releaseEnd == 13.5);
-    assert(r.attempts == 2);
+    // Первый шаг касания - сброс газа, у снимка застревания.
+    RetryState touch;
+    touch.beginFailure(RunOutcome.beamGround, 12.0);
+    assert(touch.select(history, snap, releaseStart, releaseEnd));
+    assert(snap.value == 10 && releaseStart == 10.0 && releaseEnd == 15.0);
+    assert(touch.throttle(10.5) == 0.0f);
+    touch.noteRestore(10.0, 0.0);
+    assert(!touch.succeeded(0.4));
+    assert(touch.succeeded(0.6));
 
-    r.beginFailure(RunOutcome.beamGround, 13.0);
-    assert(r.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 0);
-    assert(releaseStart == 0.0 && releaseEnd == 14.0);
-    assert(r.action == RetryAction.gas, "старт лечится газом, а не его сбросом");
-
-    // Стартовый снимок повторяется ещё два раза, потом откат заканчивается.
-    r.beginFailure(RunOutcome.beamGround, 14.0);
-    assert(r.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 0);
-    r.beginFailure(RunOutcome.beamGround, 15.0);
-    assert(r.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 0);
-    r.beginFailure(RunOutcome.beamGround, 16.0);
-    assert(!r.select(history, snap, releaseStart, releaseEnd));
-    assert(!r.active, "снимков старше нет - откат заканчивается");
-
-    r.reset();
-    assert(!r.active && r.attempts == 0);
-
-    // Застой: первые три попытки - газ на месте у снимка застревания.
+    // Застой начинается с газа на месте.
     RetryState gas;
     gas.beginFailure(RunOutcome.stalled, 12.0);
     assert(gas.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.value == 10, "газ на месте: снимок у застревания");
+    assert(snap.value == 10);
     assert(gas.action == RetryAction.gas);
-    assert(releaseStart == 10.0 && releaseEnd == 15.0);
     assert(gas.throttle(10.5) == gasThrottle);
 }
 
