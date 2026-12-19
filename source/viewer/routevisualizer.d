@@ -118,15 +118,11 @@ final class RouteVisualizer
         rebuild(origin);
     }
 
-    /// Откат: построить окно заново по месту снимка, не по старому курсору.
-    void rewind(const vec3 focus)
+    /// Откат: взять окно из снимка. Перестраивать его от старта и искать
+    /// проекцию заново не нужно - снимок уже несёт точки, дуги и курсор.
+    void restoreRoute(const Route saved)
     {
-        route_ = fixedRoute();
-        ensureRouteAhead(route_, max(0.0f, -focus.y) + routeWindowHalfLength);
-        const proj = route_.project(focus, true);
-        route_.cursor = proj.segment;
-        ensureRouteAhead(route_, proj.s + routeWindowHalfLength);
-        trimRouteBehind(route_, proj.s, routeWindowHalfLength);
+        route_ = saved.clone;
         rebuild(route_);
     }
 

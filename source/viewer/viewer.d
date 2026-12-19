@@ -460,7 +460,7 @@ class BuggyScene: Scene
             liveSimTime = run.world.time;
             liveTimeDebt = 0.0;
             if (routeVis !is null)
-                routeVis.rewind(livePhysics.surfaceFocus);
+                routeVis.restoreRoute(run.world.route);
         }
         if (freeview !is null)
         {
@@ -999,7 +999,7 @@ class BuggyScene: Scene
         livePhysics.restoreState(*snap);
         liveRetry.noteRestore(livePhysics.time, livePhysics.routeArc);
         if (routeVis !is null)
-            routeVis.rewind(livePhysics.surfaceFocus);
+            routeVis.restoreRoute(snap.route);
         liveHistory.truncateAfter(snapTime);
         liveSimTime = livePhysics.time;
         liveTimeDebt = 0.0;
