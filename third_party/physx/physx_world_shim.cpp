@@ -284,6 +284,10 @@ PxFilterFlags filterShader(PxFilterObjectAttributes, PxFilterData data0,
     const int b = static_cast<int>(data1.word0);
     if (a < 0 || a >= roles || b < 0 || b >= roles)
         return PxFilterFlags();
+    // Машины одного заезда находятся в разных группах и не сталкиваются
+    // друг с другом; земля (группа 0) контактирует со всеми.
+    if (data0.word1 != 0 && data1.word1 != 0 && data0.word1 != data1.word1)
+        return PxFilterFlags(PxFilterFlag::eKILL);
     const int rule = gInteractions[a][b];
     if (rule == 0)
         return PxFilterFlags(PxFilterFlag::eKILL);
@@ -500,6 +504,24 @@ extern "C" unsigned pxw_world_contacts(void* handle, void** out, unsigned max)
     for (unsigned i = 0; i < n; ++i)
         out[i] = w->contacts[i];
     return n;
+}
+
+extern "C" void pxw_body_set_group(void* handle, unsigned group)
+{
+    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
+    if (!actor)
+        return;
+    const PxU32 n = actor->getNbShapes();
+    for (PxU32 i = 0; i < n; ++i)
+    {
+        PxShape* shape = nullptr;
+        actor->getShapes(&shape, 1, i);
+        if (!shape)
+            continue;
+        PxFilterData data = shape->getSimulationFilterData();
+        data.word1 = group;
+        shape->setSimulationFilterData(data);
+    }
 }
 
 extern "C" void pxw_world_forget_body(void* worldHandle, void* bodyHandle)

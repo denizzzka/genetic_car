@@ -407,6 +407,8 @@ final class BuggyPhysics
     /// Миры из пула (см. physics_world.worldpool) — чужие: `dispose` их не
     /// трогает, пул возвращает мир в оборот без уничтожения.
     private bool ownsWorld_;
+    private bool ownsTerrainWorld_ = true;
+    private bool tracksTerrain_ = true;
 
     /// Свой мир: создаётся локально и забирается с собой (тесты/вьюер).
     this(const Buggy buggy, TerrainSurface terrain = null)
@@ -444,6 +446,50 @@ final class BuggyPhysics
         route_ = fixedRoute();
     }
 
+    /// Машина в общем мире батча: землю держит флот, не экземпляр.
+    this(const Buggy buggy, PhysWorld pooledWorld, TerrainWorld sharedTerrain,
+        TerrainSurface terrain)
+    {
+        buggy_ = buggy;
+        terrain_ = terrain;
+        world = pooledWorld;
+        ownsWorld_ = false;
+        ownsTerrainWorld_ = false;
+        tracksTerrain_ = false;
+        terrainWorld_ = sharedTerrain;
+        world.useCallingThread();
+        world.setInteraction(Interaction(BodyRole.wheel, BodyRole.wheel,
+            ContactResponse.resolveAndReport, wheelWheelFriction,
+            wheelWheelFriction, wheelWheelElasticity));
+        world.setInteraction(Interaction(BodyRole.wheel, BodyRole.ground,
+            ContactResponse.resolve, soilFrictionStatic, soilFrictionKinetic,
+            soilElasticity));
+        world.setInteraction(Interaction(BodyRole.beam, BodyRole.beam,
+            ContactResponse.ignore));
+        buildFrame();
+        buildWheels();
+        beamFail_ = BeamFailure.none;
+        route_ = fixedRoute();
+    }
+
+    void setCollisionGroup(uint group)
+    {
+        import physics_world.engine_physx : PhysXWorld;
+        auto px = cast(PhysXWorld) world;
+        if (px is null)
+            return;
+        if (master !is null)
+            px.setBodyGroup(master, group);
+        if (steer !is null)
+            px.setBodyGroup(steer, group);
+        foreach (b; beamBodies)
+            if (b !is null)
+                px.setBodyGroup(b, group);
+        foreach (w; wheelBodies)
+            if (w !is null)
+                px.setBodyGroup(w, group);
+    }
+
     ~this()
     {
         dispose();
@@ -454,11 +500,12 @@ final class BuggyPhysics
         // Тайлы поверхности сносятся ДО того, как мир покинет пул
         // (clearScene) или будет уничтожен: иначе двойное
         // освобождение ground/boulder-тел.
-        if (terrainWorld_ !is null)
+        if (terrainWorld_ !is null && ownsTerrainWorld_)
         {
             terrainWorld_.dispose();
             terrainWorld_ = null;
         }
+        terrainWorld_ = null;
         if (world !is null)
         {
             // Свой мир уничтожаем целиком. Чужой (из пула)
@@ -540,7 +587,7 @@ final class BuggyPhysics
 
     /// сбрасывается внутри него, поэтому подаётся каждый шаг заново. Пассивные
     /// колёса на осях катятся сами — их везёт сцепление с землёй.
-    void step(double dt, float throttle)
+    void control(double dt, float throttle)
     {
         if (world is null)
             return;
@@ -568,14 +615,24 @@ final class BuggyPhysics
             import physics_world.engine_physx : applySteerDrive;
             applySteerDrive(steerJoint_);
         }
-        world.step(dt);
+    }
+
+    void afterStep(double dt)
+    {
         elapsed_ += dt;
         syncBodies();
         updateContacts();
         updateBeamPuppets();
         updateStall(dt);
-        if (terrainWorld_ !is null && master !is null)
+        if (tracksTerrain_ && terrainWorld_ !is null && master !is null)
             terrainWorld_.updateAround(master.worldPosition);
+    }
+
+    void step(double dt, float throttle)
+    {
+        control(dt, throttle);
+        world.step(dt);
+        afterStep(dt);
     }
 
     private void applyHeldTorques()
@@ -808,7 +865,10 @@ final class BuggyPhysics
                 s.wheels ~= bodySnapshot(w);
         // Box3D-снимок тащит и ground-тело окна тайлов; после сдвига окна
         // его D-обёртка уже другая, поэтому с рельефом остаётся снимок тел.
-        if (terrain_ is null && world !is null && world.supportsSnapshot)
+        // В общем мире флота снимок движка вернул бы состояние всех машин,
+        // а не одной: используем переносимые позы тел.
+        if (tracksTerrain_ && terrain_ is null && world !is null
+            && world.supportsSnapshot)
         {
             s.engineSnapshot = world.saveSnapshot;
             s.hasEngineSnapshot = s.engineSnapshot.length > 0;
@@ -873,24 +933,32 @@ final class BuggyPhysics
         failBeams_.length = 0;
         failWheels_.length = 0;
 
-        if (exact)
+        if (tracksTerrain_)
         {
-            // Движок уже вернул и землю, и контакты: окно не пересобираем,
-            // иначе потеряем warm start восстановленного ground-тела.
-            if (terrainWorld_ !is null)
-                terrainWorld_.syncCenter(master.worldPosition);
+            if (exact)
+            {
+                // Движок уже вернул и землю, и контакты: окно не пересобираем,
+                // иначе потеряем warm start восстановленного ground-тела.
+                if (terrainWorld_ !is null)
+                    terrainWorld_.syncCenter(master.worldPosition);
+            }
+            else
+            {
+                syncBodies();
+                updateBeamPuppets();
+                if (terrainWorld_ !is null)
+                {
+                    if (s.hasTerrainWindow)
+                        terrainWorld_.restoreWindow(s.groundTx, s.groundTy);
+                    else
+                        terrainWorld_.updateAround(master.worldPosition);
+                }
+            }
         }
         else
         {
             syncBodies();
             updateBeamPuppets();
-            if (terrainWorld_ !is null)
-            {
-                if (s.hasTerrainWindow)
-                    terrainWorld_.restoreWindow(s.groundTx, s.groundTy);
-                else
-                    terrainWorld_.updateAround(master.worldPosition);
-            }
         }
     }
 

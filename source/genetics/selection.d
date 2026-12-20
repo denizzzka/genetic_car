@@ -153,9 +153,36 @@ void runPhysics(ref PhysicsBatch batch, const EvolutionConfig params,
     // захватом (dual-context), а разбирать поколение по индексам и писать
     // лог на одном потоке заодно делает вывод детерминированным.
     const size_t n = batch.needPhysics.length;
-    PhysicsResult[] runs = new PhysicsResult[n];
-    foreach (i; workPool().parallel(iota(0, n), 1))
-        runs[i] = runBuggy(batch.needPhysics[i], params);
+    PhysicsResult[] runs;
+    import std.process : environment;
+    import std.conv : to;
+    import std.algorithm : min;
+    if (environment.get("PX_FLEET", "0") == "1" && n > 1)
+    {
+        import genetics.fitnessbatch : physicsFitnessBatch;
+        const limit = cast(size_t) environment.get("PX_FLEET_LIMIT", "0").to!uint;
+        if (limit > 0 && limit < n)
+        {
+            runs = new PhysicsResult[n];
+            size_t start = 0;
+            while (start < n)
+            {
+                const end = min(start + limit, n);
+                auto part = physicsFitnessBatch(
+                    batch.needPhysics[start .. end], params.simulateSeconds);
+                runs[start .. end] = part;
+                start = end;
+            }
+        }
+        else
+            runs = physicsFitnessBatch(batch.needPhysics, params.simulateSeconds);
+    }
+    else
+    {
+        runs = new PhysicsResult[n];
+        foreach (i; workPool().parallel(iota(0, n), 1))
+            runs[i] = runBuggy(batch.needPhysics[i], params);
+    }
 
     foreach (i, run; runs)
     {

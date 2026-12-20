@@ -25,6 +25,7 @@ extern(C) alias WorldStepBatchFn = void function(void*, float, uint);
 extern(C) alias WorldContactsFn = uint function(void*, void**, uint);
 extern(C) alias WorldDestroyFn = void function(void*);
 extern(C) alias WorldSetGroundEnabledFn = void function(void*, int);
+extern(C) alias BodySetGroupFn = void function(void*, uint);
 extern(C) alias ShapeFn = void* function(float, float, float);
 extern(C) alias HeightFieldFn = void* function(const(float)*, uint, float);
 extern(C) alias ShapeDestroyFn = void function(void*);
@@ -62,6 +63,7 @@ private struct PhysXLib
     WorldContactsFn worldContacts;
     WorldDestroyFn worldDestroy;
     WorldSetGroundEnabledFn setGroundEnabled;
+    BodySetGroupFn bodySetGroup;
     ShapeFn shapeBox;
     ShapeFn shapeCylinder;
     ShapeFn shapeTube;
@@ -109,6 +111,8 @@ private struct PhysXLib
         lib_.worldDestroy = cast(WorldDestroyFn) sym(lib_.handle, "pxw_world_destroy");
         lib_.setGroundEnabled = cast(WorldSetGroundEnabledFn) sym(lib_.handle,
             "pxw_world_set_ground_enabled");
+        lib_.bodySetGroup = cast(BodySetGroupFn) sym(lib_.handle,
+            "pxw_body_set_group");
         lib_.shapeBox = cast(ShapeFn) sym(lib_.handle, "pxw_shape_box");
         lib_.shapeCylinder = cast(ShapeFn) sym(lib_.handle, "pxw_shape_cylinder");
         lib_.shapeTube = cast(ShapeFn) sym(lib_.handle, "pxw_shape_tube");
@@ -527,6 +531,17 @@ final class PhysXWorld: PhysWorld
             auto b = found[i * 2 + 1] in byHandle_;
             if (a !is null && b !is null)
                 log_.add(*a, *b);
+        }
+    }
+
+    void setBodyGroup(PhysBody body, uint group)
+    {
+        auto lib = PhysXLib.instance();
+        if (lib.bodySetGroup !is null)
+        {
+            auto px = cast(PhysXBody) body;
+            if (px !is null)
+                lib.bodySetGroup(px.handle, group);
         }
     }
 

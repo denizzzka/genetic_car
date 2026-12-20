@@ -313,7 +313,7 @@ struct PhysicsResult
 }
 
 /// Снимок заезда: мир плюс внешний прогресс, который живёт в фитнесе.
-private struct FitnessSnapshot
+struct FitnessSnapshot
 {
     double time;
     /// Прогресс по маршруту для откатов по расстоянию.
@@ -326,7 +326,7 @@ private struct FitnessSnapshot
     bool passedStart;
 }
 
-private alias FitnessHistory = History!FitnessSnapshot;
+alias FitnessHistory = History!FitnessSnapshot;
 
 /// Счёт — средний темп продвижения по дуге маршрута (в долях номинала),
 /// ослабленный мягким штрафом за съезд с коридора.
@@ -524,7 +524,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
 
 /// Счёт заезда: средний темп продвижения по дуге (в долях номинала),
 /// ослабленный мягким штрафом за съезд с коридора.
-private float finishScore(double farthest, double seconds, double reachTime,
+float finishScore(double farthest, double seconds, double reachTime,
     float lateral)
 {
     const double speedRatio = farthest / (physicsNominalSpeed * reachTime);
