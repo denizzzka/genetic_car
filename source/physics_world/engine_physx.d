@@ -21,6 +21,7 @@ import physics_world.engine;
 
 extern(C) alias WorldCreateFn = void* function(float);
 extern(C) alias WorldStepFn = void function(void*, float);
+extern(C) alias WorldStepBatchFn = void function(void*, float, uint);
 extern(C) alias WorldContactsFn = uint function(void*, void**, uint);
 extern(C) alias WorldDestroyFn = void function(void*);
 extern(C) alias WorldSetGroundEnabledFn = void function(void*, int);
@@ -57,6 +58,7 @@ private struct PhysXLib
     void* handle;
     WorldCreateFn worldCreate;
     WorldStepFn worldStep;
+    WorldStepBatchFn worldStepBatch;
     WorldContactsFn worldContacts;
     WorldDestroyFn worldDestroy;
     WorldSetGroundEnabledFn setGroundEnabled;
@@ -101,6 +103,8 @@ private struct PhysXLib
             return null;
         lib_.worldCreate = cast(WorldCreateFn) sym(lib_.handle, "pxw_world_create");
         lib_.worldStep = cast(WorldStepFn) sym(lib_.handle, "pxw_world_step");
+        lib_.worldStepBatch = cast(WorldStepBatchFn) sym(lib_.handle,
+            "pxw_world_step_batch");
         lib_.worldContacts = cast(WorldContactsFn) sym(lib_.handle, "pxw_world_contacts");
         lib_.worldDestroy = cast(WorldDestroyFn) sym(lib_.handle, "pxw_world_destroy");
         lib_.setGroundEnabled = cast(WorldSetGroundEnabledFn) sym(lib_.handle,
@@ -482,6 +486,26 @@ final class PhysXWorld: PhysWorld
         {
         auto lib = PhysXLib.instance();
         lib.worldStep(handle_, cast(float)dt);
+        readStates(*lib);
+        }
+    }
+
+    override void stepBatch(double dt, uint count)
+    {
+        synchronized (lock_)
+        {
+        auto lib = PhysXLib.instance();
+        if (lib.worldStepBatch !is null)
+            lib.worldStepBatch(handle_, cast(float)dt, count);
+        else
+            foreach (_; 0 .. count)
+                lib.worldStep(handle_, cast(float)dt);
+        readStates(*lib);
+        }
+    }
+
+    private void readStates(ref PhysXLib lib)
+    {
         if (stateHandles_.length != bodies_.length)
         {
             stateHandles_ = new void*[bodies_.length];
@@ -503,7 +527,6 @@ final class PhysXWorld: PhysWorld
             auto b = found[i * 2 + 1] in byHandle_;
             if (a !is null && b !is null)
                 log_.add(*a, *b);
-        }
         }
     }
 

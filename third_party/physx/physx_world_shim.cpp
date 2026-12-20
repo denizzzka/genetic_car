@@ -338,9 +338,8 @@ extern "C" void pxw_world_set_ground_enabled(void* handle, int on)
     w->ground->setGlobalPose(PxTransform(PxVec3(0.0f, y, 0.0f)));
 }
 
-extern "C" void pxw_world_step(void* handle, float dt)
+static void worldStepImpl(World* w, float dt, unsigned count)
 {
-    World* w = static_cast<World*>(handle);
     if (!w)
         return;
     GpuGuard guard(w->gpuDirect);
@@ -405,8 +404,22 @@ extern "C" void pxw_world_step(void* handle, float dt)
         std::memset(w->hostForces, 0, n * sizeof(PxVec3));
         std::memset(w->hostTorques, 0, n * sizeof(PxVec3));
 
-        w->scene->simulate(dt);
-        w->scene->fetchResults(true);
+        for (unsigned k = 0; k < count; ++k)
+        {
+            // Силы и моменты живут только до следующего simulate: повторяем
+            // запись из уже загруженного GPU-буфера без host-копирований.
+            if (k)
+            {
+                api.setRigidDynamicData(reinterpret_cast<const void*>(w->devForces),
+                    reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+                    PxRigidDynamicGPUAPIWriteType::eFORCE, n, nullptr, w->gpuEvent);
+                api.setRigidDynamicData(reinterpret_cast<const void*>(w->devTorques),
+                    reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+                    PxRigidDynamicGPUAPIWriteType::eTORQUE, n, nullptr, w->gpuEvent);
+            }
+            w->scene->simulate(dt);
+            w->scene->fetchResults(true);
+        }
 
         api.getRigidDynamicData(reinterpret_cast<void*>(w->devPoses),
             reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
@@ -424,9 +437,22 @@ extern "C" void pxw_world_step(void* handle, float dt)
     }
     else
     {
-        w->scene->simulate(dt);
-        w->scene->fetchResults(true);
+        for (unsigned k = 0; k < count; ++k)
+        {
+            w->scene->simulate(dt);
+            w->scene->fetchResults(true);
+        }
     }
+}
+
+extern "C" void pxw_world_step(void* handle, float dt)
+{
+    worldStepImpl(static_cast<World*>(handle), dt, 1);
+}
+
+extern "C" void pxw_world_step_batch(void* handle, float dt, unsigned count)
+{
+    worldStepImpl(static_cast<World*>(handle), dt, count ? count : 1);
 }
 
 extern "C" unsigned pxw_world_contacts(void* handle, void** out, unsigned max)

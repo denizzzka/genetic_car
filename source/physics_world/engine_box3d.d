@@ -798,7 +798,13 @@ final class Box3DPhysWorld: PhysWorld
     {
     }
 
-    override void step(double dt)
+        override void stepBatch(double dt, uint count)
+    {
+        foreach (_; 0 .. count)
+            step(dt);
+    }
+
+override void step(double dt)
     {
         ctx_.log.clear();
         stepCtx_ = &ctx_;

@@ -707,7 +707,13 @@ final class NewtonPhysWorld : PhysWorld
 
     override void useCallingThread() { newton.threadsCount = 0; }
 
-    override void step(double dt)
+        override void stepBatch(double dt, uint count)
+    {
+        foreach (_; 0 .. count)
+            step(dt);
+    }
+
+override void step(double dt)
     {
         log_.clear();
         newton.update(dt);

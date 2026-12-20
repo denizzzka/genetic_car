@@ -502,6 +502,42 @@ final class BuggyPhysics
     ///
     /// `throttle` (0..1) кладёт момент на мотор-колёса: закрутка вокруг оси
     /// колеса толкает машину по курсу (-Y). Момент копится до world.update и
+    /// Несколько физических шагов с одним управлением и одним чтением
+    /// состояния. Руль и момент держатся между тактами управления.
+    void stepBatch(double dt, float throttle, uint count)
+    {
+        if (world is null || count == 0)
+            return;
+        lastThrottle_ = throttle;
+        beamFail_ = BeamFailure.none;
+        failBeams_.length = 0;
+        failWheels_.length = 0;
+        controlAccum_ += dt * count;
+        while (controlAccum_ >= controlPeriod - 1e-9)
+            controlAccum_ -= controlPeriod;
+        foreach (ref v; heldDrive_)
+            v = Vector3f(0.0f, 0.0f, 0.0f);
+        foreach (ref v; heldTraction_)
+            v = Vector3f(0.0f, 0.0f, 0.0f);
+        applyDrive(throttle);
+        applyWheelSpinGovernor(controlPeriod * count);
+        applySteer();
+        applyHeldTorques();
+        if (steerJoint_ !is null)
+        {
+            import physics_world.engine_physx : applySteerDrive;
+            applySteerDrive(steerJoint_);
+        }
+        world.stepBatch(dt, count);
+        elapsed_ += dt * count;
+        syncBodies();
+        updateContacts();
+        updateBeamPuppets();
+        updateStall(dt * count);
+        if (terrainWorld_ !is null && master !is null)
+            terrainWorld_.updateAround(master.worldPosition);
+    }
+
     /// сбрасывается внутри него, поэтому подаётся каждый шаг заново. Пассивные
     /// колёса на осях катятся сами — их везёт сцепление с землёй.
     void step(double dt, float throttle)
