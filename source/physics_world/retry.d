@@ -81,21 +81,22 @@ enum RetryStage
 {
     /// Газ на месте застревания, без отката.
     inPlace,
+    /// Раскачивание на месте застревания - второй способ, без отката.
+    rocking,
     /// Откат на расстояние, пройденное за 3 с спокойного хода.
     backD3,
     /// Откат на расстояние, пройденное за 5 с спокойного хода.
     backD5,
     /// Откат на расстояние, пройденное за 10 с спокойного хода.
     backD10,
-    /// Раскачивание на месте застревания - последний способ.
-    rocking,
 }
 
 /**
  * Политика отката при сходе. Перед откатами машина разгоняется, затем в
  * спокойном ходу измеряются три расстояния: за 3, 5 и 10 с. Сход до конца
  * замера не лечится. Лестница: на месте (сброс газа при касании, газ при
- * застое), откат на d3, d5, d10 и раскачивание - по три попытки на шаг.
+ * застое), раскачивание на месте, затем откат на d3, d5, d10 - по три
+ * попытки на шаг.
  * Успех - продвижение на `successProgress` метров от точки восстановления.
  * Бюджет 15 откатов общий на заезд.
  */
@@ -116,6 +117,7 @@ struct RetryState
     private double failProgress_;
     private double window_ = progressWindow;
     private bool failureInWindow_;
+    private bool newAttempt_;
     private bool rockActive_;
     private double lastRestore_ = -1.0;
     private double calmStart_ = -1.0;
@@ -236,6 +238,7 @@ struct RetryState
         if (failureInWindow_)
         {
             failureInWindow_ = false;
+            newAttempt_ = false;
             snapshot = null;
             releaseStart = this.releaseStart;
             releaseEnd = this.releaseEnd;
@@ -247,7 +250,7 @@ struct RetryState
     private bool selectLadder(H, T)(ref H history, out T* snapshot,
         out double releaseStart, out double releaseEnd, double now)
     {
-        if (stage == RetryStage.rocking && stageTries_ >= triesPerStage)
+        if (stage == RetryStage.backD10 && stageTries_ >= triesPerStage)
         {
             active = false;
             return false;
@@ -275,20 +278,18 @@ struct RetryState
                 action = RetryAction.rock;
                 break;
         }
-        // Откат не уводит машину в зону, где откаты запрещены и нет замера:
-        // такая машина сразу отбраковывается, а не получает лишний шанс.
-        if ((stage == RetryStage.backD3 || stage == RetryStage.backD5
-            || stage == RetryStage.backD10) && target < retryMinProgress)
-        {
-            active = false;
-            return false;
-        }
+        // Откат ниже 15 м разрешён: главное - не поставить машину на
+        // отрицательную отметку маршрута.
+        if (stage == RetryStage.backD3 || stage == RetryStage.backD5
+            || stage == RetryStage.backD10)
+            target = max(target, 0.0);
         // «На месте» и раскачка продолжают текущее состояние: откат к
         // последнему снимку возвращал машину уже в сломанную позу и заезд
         // обрывался через доли секунды. Пустой снимок означает «не трогать».
         if (stage == RetryStage.rocking && rockActive_ && now < deadline)
         {
             // Раскачка уже идёт: не перезапускаем окно и не сдвигаем фазу.
+            newAttempt_ = false;
             snapshot = null;
             releaseStart = this.releaseStart;
             releaseEnd = this.releaseEnd;
@@ -301,8 +302,11 @@ struct RetryState
                 rockActive_ = true;
             window_ = action == RetryAction.rock
                 ? rockProgressWindow : progressWindow;
-            releaseStart = now;
-            releaseEnd = now + window_;
+            newAttempt_ = true;
+            this.releaseStart = now;
+            this.releaseEnd = now + window_;
+            releaseStart = this.releaseStart;
+            releaseEnd = this.releaseEnd;
             noteRestore(now);
             ++attempts;
             ++retriesUsed;
@@ -311,7 +315,7 @@ struct RetryState
                 writefln("RETRY in place stage=%s action=%s fail=%.2f t=%.2f",
                     stage, action, failProgress_, now);
             ++stageTries_;
-            if (stageTries_ >= triesPerStage && stage < RetryStage.rocking)
+            if (stageTries_ >= triesPerStage && stage != RetryStage.backD10)
             {
                 ++stage;
                 stageTries_ = 0;
@@ -336,7 +340,7 @@ struct RetryState
                 cast(double) snap.progress, travelTime, window_);
         setWindow(snap, releaseStart, releaseEnd);
         ++stageTries_;
-        if (stageTries_ >= triesPerStage && stage < RetryStage.rocking)
+        if (stageTries_ >= triesPerStage && stage != RetryStage.backD10)
         {
             ++stage;
             stageTries_ = 0;
@@ -351,6 +355,7 @@ struct RetryState
         to = snap.time + window_;
         releaseStart = from;
         releaseEnd = to;
+        newAttempt_ = true;
         ++attempts;
         ++retriesUsed;
         ++totalRetries;
@@ -391,8 +396,9 @@ struct RetryState
     /// не сбрасывал попытки.
     void noteRestore(double now)
     {
-        if (active && now < deadline)
+        if (active && now < deadline && !newAttempt_)
             return;
+        newAttempt_ = false;
         lastRestore_ = now;
         deadline = now + window_;
     }
@@ -437,6 +443,7 @@ struct RetryState
         failProgress_ = 0.0;
         window_ = progressWindow;
         failureInWindow_ = false;
+        newAttempt_ = false;
         rockActive_ = false;
         lastRestore_ = -1.0;
     }
@@ -483,17 +490,17 @@ unittest
     // Откаты идут по расстоянию от схода: d3=6, d5=10, d10=20.
     retry.beginFailure(RunOutcome.cabinGround, 20.0, 40.0);
     static const RetryStage[5] stages = [
-        RetryStage.inPlace, RetryStage.backD3, RetryStage.backD5,
-        RetryStage.backD10, RetryStage.rocking];
+        RetryStage.inPlace, RetryStage.rocking, RetryStage.backD3,
+        RetryStage.backD5, RetryStage.backD10];
     static const RetryAction[5] acts = [
-        RetryAction.release, RetryAction.gas, RetryAction.gas,
-        RetryAction.gas, RetryAction.rock];
-    static const double[5] targets = [40.0, 34.0, 30.0, 20.0, 40.0];
+        RetryAction.release, RetryAction.rock, RetryAction.gas,
+        RetryAction.gas, RetryAction.gas];
+    static const double[5] targets = [40.0, 40.0, 34.0, 30.0, 20.0];
     foreach (i; 0 .. retryBudget)
     {
         const RetryStage stageBefore = retry.stage;
         assert(stageBefore == stages[i / triesPerStage]);
-        assert(retry.select(history, snap, from, to, 20.0));
+        assert(retry.select(history, snap, from, to, 20.0 + 20.0 * i));
         assert(retry.action == acts[i / triesPerStage]);
         const bool inPlaceOrRock = stageBefore == RetryStage.inPlace
             || stageBefore == RetryStage.rocking;
@@ -552,8 +559,8 @@ unittest
     foreach (i; 0 .. 21)
         timed.observe(1.0 * i, 2.0 * i, 2.0);
     timed.beginFailure(RunOutcome.stalled, 20.0, 40.0);
-    foreach (_; 0 .. 4 * triesPerStage - 1)
-        assert(timed.select(history, snap, from, to, 20.0));
+    foreach (i; 0 .. 5 * triesPerStage - 1)
+        assert(timed.select(history, snap, from, to, 20.0 + 20.0 * i));
     assert(timed.stage == RetryStage.backD10);
     assert(snap.progress == 20.0, "откат d10 идёт на 20 м");
     assert(to - from > 10.0, "окно должно покрывать время проезда участка");
@@ -578,18 +585,19 @@ unittest
     assert(rock.throttle(rockStart + 0.1) != rock.throttle(rockStart + 0.9),
         "раскачка должна чередовать газ и задний ход");
 
-    // Откат ниже порога запрещён: машина сразу отбраковывается.
+    // Откат ниже 15 м разрешён, но не ставит машину на отрицательную отметку.
     RetryState clamp;
     foreach (i; 0 .. 21)
         clamp.observe(1.0 * i, 2.0 * i, 2.0);
-    clamp.beginFailure(RunOutcome.stalled, 12.0, 24.0);
+    clamp.beginFailure(RunOutcome.stalled, 12.0, 18.0);
     size_t used;
-    while (clamp.select(history, snap, from, to, 12.0))
+    double ct = 12.0;
+    while (clamp.select(history, snap, from, to, ct))
     {
         ++used;
-        assert(snap is null || snap.progress >= retryMinProgress,
-            "откат не должен попадать в зону запрета откатов");
+        assert(snap is null || snap.progress >= 0.0,
+            "откат не должен уйти ниже нуля");
+        ct += 20.0;
     }
-    assert(used >= triesPerStage && used < retryBudget,
-        "глубокий откат ниже порога оборвал попытки");
+    assert(used == retryBudget, "откат ниже 15 м не должен обрывать эпизод");
 }
