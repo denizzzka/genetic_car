@@ -4,6 +4,7 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <cstdint>
 #include <vector>
 
 #include "PxPhysicsAPI.h"
@@ -26,6 +27,38 @@ PxDefaultErrorCallback gErrorCallback;
 const char* gError = "";
 bool gInitFailed = false;
 static std::mutex gGpuMutex;
+static std::mutex gHeightFieldMutex;
+
+// Окна рельефа у всех машин одинаковые: высоты берутся из общего кэша тайлов.
+// Один PxHeightField может использоваться несколькими формами, поэтому считаем ссылки.
+struct HeightFieldKey
+{
+    unsigned dims;
+    uint64_t cellBits;
+    uint64_t hash;
+
+    bool operator==(const HeightFieldKey& o) const
+    {
+        return dims == o.dims && cellBits == o.cellBits && hash == o.hash;
+    }
+};
+
+struct HeightFieldKeyHash
+{
+    size_t operator()(const HeightFieldKey& k) const
+    {
+        return static_cast<size_t>(k.hash ^ (k.hash >> 32) ^ k.cellBits ^ k.dims);
+    }
+};
+
+struct CachedHeightField
+{
+    PxHeightField* field = nullptr;
+    unsigned refs = 0;
+};
+
+static std::unordered_map<HeightFieldKey, CachedHeightField, HeightFieldKeyHash>
+    gHeightFields;
 
 // Все вызовы CUDA/DirectGPU идут под одним локом и с текущим контекстом:
 // движок сам снимает контекст после simulate, а соответствия между потоками
@@ -87,6 +120,8 @@ struct Shape
 {
     std::vector<PxShape*> shapes;
     PxHeightField* heightField = nullptr;
+    bool cachedHeightField = false;
+    HeightFieldKey heightFieldKey;
 };
 
 struct BodyGravity
@@ -583,6 +618,7 @@ extern "C" void* pxw_shape_heightfield(const float* heights, unsigned dims,
         return nullptr;
     constexpr float heightScale = 0.001f;
     PxHeightFieldSample* samples = new PxHeightFieldSample[dims * dims];
+    uint64_t hash = 1469598103934665603ull;
     for (unsigned f = 0; f < dims; ++f)
         for (unsigned r = 0; r < dims; ++r)
         {
@@ -592,21 +628,52 @@ extern "C" void* pxw_shape_heightfield(const float* heights, unsigned dims,
             sample.materialIndex0 = 0;
             sample.materialIndex1 = 0;
             sample.clearTessFlag();
+            hash ^= static_cast<uint64_t>(
+                static_cast<uint16_t>(sample.height)) + 0x9e3779b97f4a7c15ull;
+            hash *= 1099511628211ull;
         }
-    PxHeightFieldDesc desc;
-    desc.setToDefault();
-    desc.nbRows = dims;
-    desc.nbColumns = dims;
-    desc.format = PxHeightFieldFormat::eS16_TM;
-    desc.samples.data = samples;
-    desc.samples.stride = sizeof(PxHeightFieldSample);
-    PxHeightField* hf = PxCreateHeightField(desc,
-        gPhysics->getPhysicsInsertionCallback());
+    HeightFieldKey key;
+    key.dims = dims;
+    std::memcpy(&key.cellBits, &cell, sizeof(cell));
+    key.hash = hash;
+
+    PxHeightField* hf = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gHeightFieldMutex);
+        auto it = gHeightFields.find(key);
+        if (it != gHeightFields.end())
+        {
+            ++it->second.refs;
+            hf = it->second.field;
+        }
+    }
+    if (!hf)
+    {
+        PxHeightFieldDesc desc;
+        desc.setToDefault();
+        desc.nbRows = dims;
+        desc.nbColumns = dims;
+        desc.format = PxHeightFieldFormat::eS16_TM;
+        desc.samples.data = samples;
+        desc.samples.stride = sizeof(PxHeightFieldSample);
+        hf = PxCreateHeightField(desc,
+            gPhysics->getPhysicsInsertionCallback());
+        if (hf)
+        {
+            std::lock_guard<std::mutex> lock(gHeightFieldMutex);
+            CachedHeightField cached;
+            cached.field = hf;
+            cached.refs = 1;
+            gHeightFields.emplace(key, cached);
+        }
+    }
     delete[] samples;
     if (!hf)
         return nullptr;
     Shape* s = new Shape();
     s->heightField = hf;
+    s->cachedHeightField = true;
+    s->heightFieldKey = key;
     s->shapes.push_back(gPhysics->createShape(
         PxHeightFieldGeometry(hf, PxMeshGeometryFlags(), heightScale, cell, cell),
         *createPhysicsMaterial()));
@@ -619,7 +686,17 @@ extern "C" void pxw_shape_destroy(void* handle)
     if (!s)
         return;
     // Формы уже освобождены вместе с телом (actor->release()).
-    if (s->heightField)
+    if (s->heightField && s->cachedHeightField)
+    {
+        std::lock_guard<std::mutex> lock(gHeightFieldMutex);
+        auto it = gHeightFields.find(s->heightFieldKey);
+        if (it != gHeightFields.end() && --it->second.refs == 0)
+        {
+            it->second.field->release();
+            gHeightFields.erase(it);
+        }
+    }
+    else if (s->heightField)
         s->heightField->release();
     delete s;
 }
