@@ -409,6 +409,7 @@ final class BuggyPhysics
     private bool ownsWorld_;
     private bool ownsTerrainWorld_ = true;
     private bool tracksTerrain_ = true;
+    private vec3 placementOffset_ = vec3(0.0f, 0.0f, 0.0f);
 
     /// Свой мир: создаётся локально и забирается с собой (тесты/вьюер).
     this(const Buggy buggy, TerrainSurface terrain = null)
@@ -448,10 +449,11 @@ final class BuggyPhysics
 
     /// Машина в общем мире батча: землю держит флот, не экземпляр.
     this(const Buggy buggy, PhysWorld pooledWorld, TerrainWorld sharedTerrain,
-        TerrainSurface terrain)
+        TerrainSurface terrain, vec3 placementOffset)
     {
         buggy_ = buggy;
         terrain_ = terrain;
+        placementOffset_ = placementOffset;
         world = pooledWorld;
         ownsWorld_ = false;
         ownsTerrainWorld_ = false;
@@ -1332,6 +1334,12 @@ version (unittest)
         ground = world.createFlatGround(120.0f, 8, 0.0f);
     }
 
+    /// Локальная точка каркаса -> мировая точка lane.
+    private vec3 placed(vec3 p)
+    {
+        return p + placementOffset_;
+    }
+
     private void buildFrame()
     {
         const Frame frame = buggy_.frame;
@@ -1371,7 +1379,7 @@ version (unittest)
                 world.cylinderShape(beam.radius, beam.radius, len), 0.0f);
             body.tag = i;
             body.collidable = true;
-            body.worldTransform((a + c) * 0.5f, q);
+            body.worldTransform(placed((a + c) * 0.5f), q);
             body.syncPose();
 
             beamBodies[i] = body;
@@ -1505,7 +1513,7 @@ version (unittest)
         master.inertia = Vector3f(iWidthFrame + iWidthCabin,
             iLengthFrame + iLengthCabin, iHeightFrame + iHeightCabin);
 
-        master.setWorldPosition(comTotal);
+        master.setWorldPosition(placed(comTotal));
         master.syncPose();
 
         // Положение кабины относительно мастера (в координатах каркаса):
@@ -1567,7 +1575,7 @@ version (unittest)
             if (steerMass > 0.0f)
                 steer.gravity = gravityAccel * (steerBarsMass / steerMass);
             steer.inertia = Vector3f(perp, axial, perp);
-            steer.worldTransform(mid, qBeam);
+            steer.worldTransform(placed(mid), qBeam);
             steer.syncPose();
 
             const vec3 pivot = frame.nodes[steerNodeIndex].pos;
@@ -1748,7 +1756,7 @@ version (unittest)
     {
         if (terrain_ is null)
             return 0.0f;
-        return terrain_.heightAt(p);
+        return placementOffset_.z + terrain_.heightAt(p - placementOffset_);
     }
 
     vec3 wheelFocus() @property
@@ -1759,7 +1767,7 @@ version (unittest)
         vec3 p = vec3(0.0f, 0.0f, 0.0f);
         foreach (s; wheels)
             p += s.position;
-        return p / wheels.length;
+        return p / wheels.length - placementOffset_;
     }
 
     /// Боковое расстояние от фокуса машины до маршрута, м.
@@ -1906,7 +1914,7 @@ version (unittest)
             // wheel rolls straight instead of scrubbing sideways on launch.
             const vec3 axleDir = wheelAxle(frameForward, frameUp, nodePos);
             const Quaternionf q = rotationBetween(Vector3f(0, 1, 0), axleDir);
-            wheel.worldTransform(nodePos, q);
+            wheel.worldTransform(placed(nodePos), q);
             wheel.syncPose();
 
             // Колесо держится на оси, закреплённой одним концом: револьте-

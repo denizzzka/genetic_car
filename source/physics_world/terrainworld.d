@@ -28,6 +28,9 @@ final class TerrainWorld
     /// Полуширина окна в тайлах: окно (2·R+1)² тайлов, т.е. 5×5 при R = 2.
     private int windowRadius_ = 1;
 
+    /// Сдвиг entire окна в мире: у каждой lane своя копия рельефа.
+    private vec3 shift_ = vec3(0.0f, 0.0f, 0.0f);
+
     /// Единственное ground-тело окна и его центр (номер центрального тайла).
     private PhysBody ground_;
     private PhysShape groundShape_;
@@ -53,6 +56,12 @@ final class TerrainWorld
             groundTx_ = c.tx;
             groundTy_ = c.ty;
         }
+    }
+
+    /// Сдвинуть окно: последующая сборка ground встанет на новое место.
+    void shiftOrigin(vec3 shift)
+    {
+        shift_ = shift;
     }
 
     /// Размер окна в тайлах. Флот строит одно широкое окно на весь заезд,
@@ -142,7 +151,7 @@ final class TerrainWorld
             }
 
         const float cell = cfg_.tileSize / cast(float) cells;
-        const vec3 corner = origin
+        const vec3 corner = shift_ + origin
             + frameForward * (cast(float) tx0 * cfg_.tileSize - gridHalfShift(cfg_))
             + frameRight * (cast(float) ty0 * cfg_.tileSize - gridHalfShift(cfg_));
         ground_ = world_.createHeightfieldGround(elev, grid, cell, corner);

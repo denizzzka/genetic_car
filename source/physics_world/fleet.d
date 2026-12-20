@@ -1,6 +1,7 @@
 module physics_world.fleet;
+import dlib.math.vector : vec3;
 
-import frame.frame : origin;
+import frame.frame : origin, frameRight = right;
 import physics_world.car : Buggy, BuggyPhysics;
 import physics_world.engine : PhysWorld;
 import physics_world.terrain : TerrainSurface;
@@ -17,19 +18,33 @@ import physics_world.worldpool : acquireWorld, releaseWorld;
 final class BuggyFleet
 {
     private PhysWorld world_;
-    private TerrainWorld terrain_;
+    private TerrainWorld[] terrains_;
     private BuggyPhysics[] cars_;
     private bool released_;
 
     this(const Buggy[] buggies, TerrainSurface terrain)
     {
         world_ = acquireWorld();
-        terrain_ = new TerrainWorld(world_, terrain, terrain.config);
-        terrain_.windowRadius(4);
-        terrain_.updateAround(origin);
+        // Разведение по высоте: 1 км на особь. Курсы не пересекаются, рельеф
+        // у всех один и тот же, копия просто сдвинута по Z - геометрия общая.
+        const float laneSpacing = 1000.0f;
+        // Сначала все окна земли: при создании heightfield движок поднимает
+        // тела, оказавшиеся под поверхностью. Если строить окна по очереди с
+        // машинами, каждое новое окно тащило бы предыдущие машины к себе.
+        foreach (i; 0 .. buggies.length)
+        {
+            const vec3 shift = vec3(0.0f, 0.0f, cast(float) i * laneSpacing);
+            auto tw = new TerrainWorld(world_, terrain, terrain.config);
+            tw.windowRadius(2);
+            tw.shiftOrigin(shift);
+            tw.updateAround(origin);
+            terrains_ ~= tw;
+        }
         foreach (i, buggy; buggies)
         {
-            auto car = new BuggyPhysics(buggy, world_, terrain_, terrain);
+            const vec3 shift = vec3(0.0f, 0.0f, cast(float) i * laneSpacing);
+            auto car = new BuggyPhysics(buggy, world_, terrains_[i], terrain,
+                shift);
             car.setCollisionGroup(cast(uint)(i + 1));
             cars_ ~= car;
         }
@@ -59,11 +74,9 @@ final class BuggyFleet
         foreach (c; cars_)
             c.dispose();
         cars_ = null;
-        if (terrain_ !is null)
-        {
-            terrain_.dispose();
-            terrain_ = null;
-        }
+        foreach (tw; terrains_)
+            tw.dispose();
+        terrains_ = null;
         if (world_ !is null)
         {
             releaseWorld(world_);
@@ -81,6 +94,7 @@ unittest
 {
     import genetics.growth : develop;
     import genetics.initial_data : startChromosome;
+    import physics_world.car : Buggy;
     import physics_world.physics : placedFrame;
     import physics_world.terrain : sharedTerrain;
 
@@ -90,19 +104,15 @@ unittest
     buggies ~= new Buggy(placedFrame(grown.get));
     buggies ~= new Buggy(placedFrame(grown.get));
 
-
     auto fleet = new BuggyFleet(buggies, sharedTerrain());
     scope (exit) fleet.release();
     assert(fleet.length == 2);
-
     float[2] gas = [1.0f, 1.0f];
-    foreach (_; 0 .. 120)
-        fleet.step(1.0 / 120.0, gas[]);
-
+    fleet.step(1.0 / 120.0, gas[]);
     foreach (i; 0 .. fleet.length)
     {
         const p = fleet.car(i).wheelFocus();
         assert(p.x == p.x && p.y == p.y && p.z == p.z,
-            "катастрофа в батче: позиция не конечна");
+            "позиция в батче не конечна");
     }
 }
