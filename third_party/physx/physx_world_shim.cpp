@@ -6,7 +6,7 @@
 
 #include "PxPhysicsAPI.h"
 #include "cooking/PxCooking.h"
-#include "extensions/PxRevoluteJoint.h"
+#include "extensions/PxD6Joint.h"
 #include "extensions/PxSimpleFactory.h"
 #include "cudamanager/PxCudaContext.h"
 
@@ -452,37 +452,52 @@ extern "C" void* pxw_joint_hinge(void* bodyAHandle, void* bodyBHandle,
     const PxTransform worldFrame(PxVec3(point[0], point[1], point[2]), q);
     const PxTransform frameA = a->getGlobalPose().transformInv(worldFrame);
     const PxTransform frameB = b->getGlobalPose().transformInv(worldFrame);
-    return PxRevoluteJointCreate(*gPhysics, a, frameA, b, frameB);
+    PxD6Joint* joint = PxD6JointCreate(*gPhysics, a, frameA, b, frameB);
+    if (!joint)
+        return nullptr;
+    // D6 - единственный шарнир PhysX с GPU-совместимым солвером. Включаем
+    // только вращение вокруг X (twist); остальные степени жёстко заперты.
+    joint->setMotion(PxD6Axis::eX, PxD6Motion::eLOCKED);
+    joint->setMotion(PxD6Axis::eY, PxD6Motion::eLOCKED);
+    joint->setMotion(PxD6Axis::eZ, PxD6Motion::eLOCKED);
+    joint->setMotion(PxD6Axis::eSWING1, PxD6Motion::eLOCKED);
+    joint->setMotion(PxD6Axis::eSWING2, PxD6Motion::eLOCKED);
+    joint->setMotion(PxD6Axis::eTWIST, PxD6Motion::eFREE);
+    return joint;
 }
 
 extern "C" void pxw_joint_set_drive(void* handle, float velocity, float forceLimit)
 {
-    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    PxD6Joint* joint = static_cast<PxD6Joint*>(handle);
     if (!joint)
         return;
-    joint->setDriveVelocity(velocity);
-    joint->setDriveForceLimit(forceLimit);
-    joint->setRevoluteJointFlags(PxRevoluteJointFlag::eDRIVE_ENABLED);
+    // Жёсткость 0 и большое затухание дают чисто скоростной привод, как у
+    // PxRevoluteJoint: крутильный момент до forceLimit.
+    joint->setDrive(PxD6Drive::eTWIST,
+        PxD6JointDrive(0.0f, 1000.0f, forceLimit, true));
+    // У D6 знак угловой цели противоположен revolution joint: момент
+    // прикладывается к телу B относительно тела A.
+    joint->setDriveVelocity(PxVec3(0.0f), PxVec3(-velocity, 0.0f, 0.0f));
 }
 
 extern "C" void pxw_joint_set_limit(void* handle, float limit)
 {
-    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    PxD6Joint* joint = static_cast<PxD6Joint*>(handle);
     if (!joint)
         return;
-    joint->setLimit(PxJointAngularLimitPair(-limit, limit));
-    joint->setRevoluteJointFlag(PxRevoluteJointFlag::eLIMIT_ENABLED, true);
+    joint->setMotion(PxD6Axis::eTWIST, PxD6Motion::eLIMITED);
+    joint->setTwistLimit(PxJointAngularLimitPair(-limit, limit));
 }
 
 extern "C" float pxw_joint_angle(void* handle)
 {
-    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
-    return joint ? joint->getAngle() : 0.0f;
+    PxD6Joint* joint = static_cast<PxD6Joint*>(handle);
+    return joint ? joint->getTwistAngle() : 0.0f;
 }
 
 extern "C" void pxw_joint_destroy(void* handle)
 {
-    PxRevoluteJoint* joint = static_cast<PxRevoluteJoint*>(handle);
+    PxD6Joint* joint = static_cast<PxD6Joint*>(handle);
     if (joint)
         joint->release();
 }
