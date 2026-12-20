@@ -25,6 +25,7 @@ final class BuggyFleet
     {
         world_ = acquireWorld();
         terrain_ = new TerrainWorld(world_, terrain, terrain.config);
+        terrain_.windowRadius(4);
         terrain_.updateAround(origin);
         foreach (i, buggy; buggies)
         {
@@ -47,8 +48,7 @@ final class BuggyFleet
         world_.step(dt);
         foreach (c; cars_)
             c.afterStep(dt);
-        if (terrain_ !is null && cars_.length)
-            terrain_.updateAround(cars_[0].wheelFocus());
+
     }
 
     void release()

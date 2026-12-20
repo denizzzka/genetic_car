@@ -1,7 +1,7 @@
 module genetics.fitnessbatch;
 
 import std.algorithm : max, min;
-import std.math : abs;
+import std.math : abs, isNaN;
 
 import dlib.math.vector;
 import frame.frame;
@@ -163,7 +163,11 @@ PhysicsResult[] physicsFitnessBatch(const Buggy[] buggies, double seconds)
                 slot.farthest = progress;
                 slot.reachTime = physics.time;
             }
-            slot.lateral = max(slot.lateral, slot.route.project(focus).distance);
+            float d = slot.route.project(focus).distance;
+            if (isNaN(d))
+                d = 0.0f;
+            if (isNaN(slot.lateral) || d > slot.lateral)
+                slot.lateral = d;
 
             if (slot.history.due(physics.time))
             {
@@ -195,5 +199,6 @@ PhysicsResult[] physicsFitnessBatch(const Buggy[] buggies, double seconds)
             r.survived = true;
         results[i] = *r;
     }
+
     return results;
 }

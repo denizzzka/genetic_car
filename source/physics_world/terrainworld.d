@@ -55,6 +55,14 @@ final class TerrainWorld
         }
     }
 
+    /// Размер окна в тайлах. Флот строит одно широкое окно на весь заезд,
+    /// чтобы не пересобирать землю и не трогать машины при смене тайла.
+    void windowRadius(int r)
+    {
+        if (r > 0)
+            windowRadius_ = r;
+    }
+
     int tileX() const @property { return groundTx_; }
     int tileY() const @property { return groundTy_; }
 
