@@ -1037,10 +1037,18 @@ class BuggyScene: Scene
 
         // Повторный сход внутри окна не начинает новую попытку - не шумим.
         if (liveRetry.attempts != attemptsBefore)
-            writefln("live: откат %d, стратегия %s, %s %.2f, газ с %.2f по %.2f",
-                liveRetry.attempts, liveRetry.action,
-                snap !is null ? "снимок" : "на месте", snapTime,
-                releaseStart, releaseEnd);
+        {
+            if (liveRetry.action == RetryAction.gas
+                && liveRetry.rewindMeters > 0.0)
+                writefln("live: откат %d, стратегия gas (%s=%.1fм), снимок %.2f, газ с %.2f по %.2f",
+                    liveRetry.attempts, liveRetry.stageLabel,
+                    liveRetry.rewindMeters, snapTime, releaseStart, releaseEnd);
+            else
+                writefln("live: откат %d, стратегия %s (%s), %s %.2f, газ с %.2f по %.2f",
+                    liveRetry.attempts, liveRetry.action, liveRetry.stageLabel,
+                    snap !is null ? "снимок" : "на месте", snapTime,
+                    releaseStart, releaseEnd);
+        }
         return true;
     }
 

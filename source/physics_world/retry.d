@@ -112,6 +112,8 @@ struct RetryState
     double releaseEnd;
     RetryAction action;
     RetryStage stage;
+    /// Откат в метрах для текущей попытки: 0 для безоткатных стратегий.
+    double rewindMeters;
 
     private double deadline;
     private double failProgress_;
@@ -194,6 +196,19 @@ struct RetryState
     bool canRetry(double progress) const @property
     {
         return calibrated() && progress >= retryMinProgress;
+    }
+
+    /// Метка шага лестницы для лога.
+    string stageLabel() const @property
+    {
+        final switch (stage)
+        {
+            case RetryStage.inPlace: return "на месте";
+            case RetryStage.rocking: return "раскачка";
+            case RetryStage.backD3: return "d3";
+            case RetryStage.backD5: return "d5";
+            case RetryStage.backD10: return "d10";
+        }
     }
 
     /// Зафиксировать сход и его прогресс: откат считается от этой точки.
@@ -302,6 +317,7 @@ struct RetryState
                 rockActive_ = true;
             window_ = action == RetryAction.rock
                 ? rockProgressWindow : progressWindow;
+            rewindMeters = 0.0;
             newAttempt_ = true;
             this.releaseStart = now;
             this.releaseEnd = now + window_;
@@ -353,6 +369,7 @@ struct RetryState
     {
         from = snap.time;
         to = snap.time + window_;
+        rewindMeters = failProgress_ - cast(double) snap.progress;
         releaseStart = from;
         releaseEnd = to;
         newAttempt_ = true;
@@ -437,6 +454,7 @@ struct RetryState
         releaseEnd = 0.0;
         action = RetryAction.release;
         stage = RetryStage.inPlace;
+        rewindMeters = 0.0;
         stageTries_ = 0;
         retriesUsed = 0;
         deadline = 0.0;
