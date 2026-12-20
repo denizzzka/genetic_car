@@ -222,7 +222,7 @@ class BuggyScene: Scene
 
         // Мир показа берём из пула, поэтому фоновым остаётся на один меньше:
         // пик миров держится на потолке, а вьюер не ждёт освобождения за ними.
-        setWorkPoolSize(pooledWorldCount() - 1);
+        setWorkPoolSize(max(1, pooledWorldCount() - 1));
 
         writefln("engine: %s", selectedEngineName);
 

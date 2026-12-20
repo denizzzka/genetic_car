@@ -89,7 +89,7 @@ TaskPool workPool()
             // Без флага потоков столько же, сколько миров в пуле физики:
             // лишние воркеры только блокируются на его условии, а мир и его
             // сетка земли — самые тяжёлые объекты в процессе.
-            const n = workPoolSize_ > 0 ? workPoolSize_ : maxPooledWorlds;
+            const n = workPoolSize_ > 0 ? workPoolSize_ : pooledWorldCount();
             workPool_ = new TaskPool(n);
             workPool_.isDaemon = true;
         }

@@ -115,6 +115,11 @@ private __gshared PhysWorldPool pool_;
 /// живой заезд вьюера на реальном времени, и воркерам при одном мире ждать.
 size_t pooledWorldCount()
 {
+    // Каждая GPU-сцена PhysX держит десятки МБ VRAM и сериализуется одним
+    // CUDA-контекстом: несколько миров только исчерпали бы память.
+    import std.process : environment;
+    if (environment.get("PX_GPU") !is null)
+        return 1;
     return min(maxPooledWorlds, max(2, (cast(size_t) totalCPUs * 3) / 4));
 }
 
