@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 #include "PxPhysicsAPI.h"
@@ -73,7 +74,81 @@ struct World
     PxRigidStatic* ground;
     std::vector<PxRigidActor*> contacts;
     std::vector<BodyGravity> gravities;
+
+    // DirectGPU API: состояние тел живёт на GPU, host-вызовы его не видят.
+    bool gpuDirect = false;
+    std::vector<PxRigidDynamic*> dynamics;
+    std::unordered_map<PxRigidActor*, size_t> gpuIndex;
+    CUdeviceptr devIndices = 0;
+    CUdeviceptr devPoses = 0;
+    CUdeviceptr devLinear = 0;
+    CUdeviceptr devAngular = 0;
+    CUdeviceptr devForces = 0;
+    CUdeviceptr devTorques = 0;
+    PxRigidDynamicGPUIndex* hostIndices = nullptr;
+    PxTransform* hostPoses = nullptr;
+    PxVec3* hostLinear = nullptr;
+    PxVec3* hostAngular = nullptr;
+    PxVec3* hostForces = nullptr;
+    PxVec3* hostTorques = nullptr;
+    size_t gpuCapacity = 0;
 };
+
+std::unordered_map<PxRigidActor*, World*> gBodyWorld;
+
+World* worldOf(PxRigidActor* actor)
+{
+    auto it = gBodyWorld.find(actor);
+    return it == gBodyWorld.end() ? nullptr : it->second;
+}
+
+/// GPU-состояние тела в host-зеркале после шага; null, если тело не на GPU.
+const size_t* gpuIdx(PxRigidActor* actor)
+{
+    World* w = worldOf(actor);
+    if (!w || !w->gpuDirect)
+        return nullptr;
+    auto it = w->gpuIndex.find(actor);
+    return it == w->gpuIndex.end() ? nullptr : &it->second;
+}
+
+void ensureGpuCapacity(World* w, size_t need)
+{
+    if (!w->gpuDirect || need <= w->gpuCapacity)
+        return;
+    size_t cap = w->gpuCapacity ? w->gpuCapacity * 2 : 128;
+    while (cap < need)
+        cap *= 2;
+    PxCudaContext* cuda = gCudaManager->getCudaContext();
+    if (w->devIndices)
+    {
+        cuda->memFree(w->devIndices);
+        cuda->memFree(w->devPoses);
+        cuda->memFree(w->devLinear);
+        cuda->memFree(w->devAngular);
+        cuda->memFree(w->devForces);
+        cuda->memFree(w->devTorques);
+    }
+    cuda->memAlloc(&w->devIndices, cap * sizeof(PxRigidDynamicGPUIndex));
+    cuda->memAlloc(&w->devPoses, cap * sizeof(PxTransform));
+    cuda->memAlloc(&w->devLinear, cap * sizeof(PxVec3));
+    cuda->memAlloc(&w->devAngular, cap * sizeof(PxVec3));
+    cuda->memAlloc(&w->devForces, cap * sizeof(PxVec3));
+    cuda->memAlloc(&w->devTorques, cap * sizeof(PxVec3));
+    delete[] w->hostIndices;
+    delete[] w->hostPoses;
+    delete[] w->hostLinear;
+    delete[] w->hostAngular;
+    delete[] w->hostForces;
+    delete[] w->hostTorques;
+    w->hostIndices = new PxRigidDynamicGPUIndex[cap];
+    w->hostPoses = new PxTransform[cap];
+    w->hostLinear = new PxVec3[cap];
+    w->hostAngular = new PxVec3[cap];
+    w->hostForces = new PxVec3[cap];
+    w->hostTorques = new PxVec3[cap];
+    w->gpuCapacity = cap;
+}
 
 struct ContactListener: PxSimulationEventCallback
 {
@@ -182,10 +257,12 @@ extern "C" void* pxw_world_create(float gravity)
     desc.gravity = PxVec3(0.0f, -gravity, 0.0f);
     desc.cpuDispatcher = gDispatcher;
     desc.filterShader = filterShader;
-    if (std::getenv("PX_GPU"))
+    const bool useGpu = std::getenv("PX_GPU") != nullptr;
+    if (useGpu && gCudaManager && gCudaManager->contextIsValid())
     {
         desc.cudaContextManager = gCudaManager;
         desc.flags |= PxSceneFlag::eENABLE_GPU_DYNAMICS;
+        desc.flags |= PxSceneFlag::eENABLE_DIRECT_GPU_API;
         desc.broadPhaseType = PxBroadPhaseType::eGPU;
     }
     desc.flags |= PxSceneFlag::eDISABLE_SLEEPING;
@@ -197,6 +274,14 @@ extern "C" void* pxw_world_create(float gravity)
     }
     World* w = new World();
     w->scene = scene;
+    w->gpuDirect = desc.flags.isSet(PxSceneFlag::eENABLE_DIRECT_GPU_API);
+    // DirectGPU API инициализируется первым шагом: до него set-вызовы
+    // отвергаются движком (как и в GPU-батче).
+    if (w->gpuDirect)
+    {
+        scene->simulate(1.0f / 60.0f);
+        scene->fetchResults(true);
+    }
     w->material = createPhysicsMaterial();
     scene->setSimulationEventCallback(new ContactListener());
     static_cast<ContactListener*>(scene->getSimulationEventCallback())->world = w;
@@ -228,9 +313,60 @@ extern "C" void pxw_world_step(void* handle, float dt)
     for (const BodyGravity& g: w->gravities)
         if (g.accel != 9.81f && g.accel > 0.0f
             && !g.body->getRigidBodyFlags().isSet(PxRigidBodyFlag::eKINEMATIC))
-            g.body->addForce(PxVec3(0.0f, -g.accel * g.body->getMass(), 0.0f));
-    w->scene->simulate(dt);
-    w->scene->fetchResults(true);
+        {
+            const PxVec3 extra(0.0f, -g.accel * g.body->getMass(), 0.0f);
+            if (w->gpuDirect)
+            {
+                auto it = w->gpuIndex.find(g.body);
+                if (it != w->gpuIndex.end())
+                    w->hostForces[it->second] += extra;
+            }
+            else
+                g.body->addForce(extra);
+        }
+
+    if (w->gpuDirect && !w->dynamics.empty())
+    {
+        PxCudaContext* cuda = gCudaManager->getCudaContext();
+        ensureGpuCapacity(w, w->dynamics.size());
+        const PxU32 n = static_cast<PxU32>(w->dynamics.size());
+        for (size_t i = 0; i < w->dynamics.size(); ++i)
+            w->hostIndices[i] = w->dynamics[i]->getGPUIndex();
+        cuda->memcpyHtoD(w->devIndices, w->hostIndices,
+            n * sizeof(PxRigidDynamicGPUIndex));
+        cuda->memcpyHtoD(w->devForces, w->hostForces, n * sizeof(PxVec3));
+        cuda->memcpyHtoD(w->devTorques, w->hostTorques, n * sizeof(PxVec3));
+        PxDirectGPUAPI& api = w->scene->getDirectGPUAPI();
+        api.setRigidDynamicData(reinterpret_cast<const void*>(w->devForces),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+            PxRigidDynamicGPUAPIWriteType::eFORCE, n);
+        api.setRigidDynamicData(reinterpret_cast<const void*>(w->devTorques),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+            PxRigidDynamicGPUAPIWriteType::eTORQUE, n);
+        std::memset(w->hostForces, 0, n * sizeof(PxVec3));
+        std::memset(w->hostTorques, 0, n * sizeof(PxVec3));
+
+        w->scene->simulate(dt);
+        w->scene->fetchResults(true);
+
+        api.getRigidDynamicData(reinterpret_cast<void*>(w->devPoses),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+            PxRigidDynamicGPUAPIReadType::eGLOBAL_POSE, n);
+        api.getRigidDynamicData(reinterpret_cast<void*>(w->devLinear),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+            PxRigidDynamicGPUAPIReadType::eLINEAR_VELOCITY, n);
+        api.getRigidDynamicData(reinterpret_cast<void*>(w->devAngular),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
+            PxRigidDynamicGPUAPIReadType::eANGULAR_VELOCITY, n);
+        cuda->memcpyDtoH(w->hostPoses, w->devPoses, n * sizeof(PxTransform));
+        cuda->memcpyDtoH(w->hostLinear, w->devLinear, n * sizeof(PxVec3));
+        cuda->memcpyDtoH(w->hostAngular, w->devAngular, n * sizeof(PxVec3));
+    }
+    else
+    {
+        w->scene->simulate(dt);
+        w->scene->fetchResults(true);
+    }
 }
 
 extern "C" unsigned pxw_world_contacts(void* handle, void** out, unsigned max)
@@ -267,6 +403,24 @@ extern "C" void pxw_world_destroy(void* handle)
     PxSimulationEventCallback* cb = w->scene->getSimulationEventCallback();
     w->scene->setSimulationEventCallback(nullptr);
     delete cb;
+    if (w->gpuDirect && w->devIndices)
+    {
+        PxCudaContext* cuda = gCudaManager->getCudaContext();
+        cuda->memFree(w->devIndices);
+        cuda->memFree(w->devPoses);
+        cuda->memFree(w->devLinear);
+        cuda->memFree(w->devAngular);
+        cuda->memFree(w->devForces);
+        cuda->memFree(w->devTorques);
+    }
+    delete[] w->hostIndices;
+    delete[] w->hostPoses;
+    delete[] w->hostLinear;
+    delete[] w->hostAngular;
+    delete[] w->hostForces;
+    delete[] w->hostTorques;
+    for (PxRigidActor* actor: w->dynamics)
+        gBodyWorld.erase(actor);
     PX_RELEASE(w->scene);
     delete w;
 }
@@ -426,6 +580,23 @@ extern "C" void* pxw_body_create(void* worldHandle, void* shapeHandle,
             body->setRigidBodyFlag(PxRigidBodyFlag::eKINEMATIC, true);
     }
     w->scene->addActor(*actor);
+    if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
+    {
+        if (w->gpuDirect)
+        {
+            ensureGpuCapacity(w, w->dynamics.size() + 1);
+            const size_t i = w->dynamics.size();
+            w->gpuIndex[actor] = i;
+            w->dynamics.push_back(body);
+            w->hostIndices[i] = body->getGPUIndex();
+            gCudaManager->getCudaContext()->memcpyHtoD(
+                w->devIndices + i * sizeof(PxRigidDynamicGPUIndex),
+                &w->hostIndices[i], sizeof(PxRigidDynamicGPUIndex));
+            w->hostForces[i] = PxVec3(0.0f);
+            w->hostTorques[i] = PxVec3(0.0f);
+        }
+    }
+    gBodyWorld[actor] = w;
     return actor;
 }
 
@@ -505,8 +676,24 @@ extern "C" void pxw_joint_destroy(void* handle)
 extern "C" void pxw_body_destroy(void* handle)
 {
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
-    if (actor)
-        actor->release();
+    if (!actor)
+        return;
+    World* w = worldOf(actor);
+    if (w)
+    {
+        w->gpuIndex.erase(actor);
+        for (size_t i = 0; i < w->dynamics.size(); ++i)
+            if (w->dynamics[i] == actor)
+            {
+                w->dynamics.erase(w->dynamics.begin() + static_cast<long>(i));
+                break;
+            }
+        w->gpuIndex.clear();
+        for (size_t i = 0; i < w->dynamics.size(); ++i)
+            w->gpuIndex[w->dynamics[i]] = i;
+    }
+    gBodyWorld.erase(actor);
+    actor->release();
 }
 
 extern "C" void pxw_world_states(void* worldHandle, void** handles,
@@ -520,6 +707,19 @@ extern "C" void pxw_world_states(void* worldHandle, void** handles,
         if (!actor)
         {
             for (int k = 0; k < 13; ++k) dst[k] = 0.0f;
+            continue;
+        }
+        const size_t* idx = gpuIdx(actor);
+        World* w = worldOf(actor);
+        if (idx && w)
+        {
+            const PxTransform& p = w->hostPoses[*idx];
+            dst[0] = p.p.x; dst[1] = p.p.y; dst[2] = p.p.z;
+            dst[3] = p.q.x; dst[4] = p.q.y; dst[5] = p.q.z; dst[6] = p.q.w;
+            const PxVec3& v = w->hostLinear[*idx];
+            const PxVec3& av = w->hostAngular[*idx];
+            dst[7] = v.x; dst[8] = v.y; dst[9] = v.z;
+            dst[10] = av.x; dst[11] = av.y; dst[12] = av.z;
             continue;
         }
         const PxTransform p = actor->getGlobalPose();
@@ -543,6 +743,19 @@ extern "C" void pxw_body_state(void* handle, float* pos, float* quat,
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
     if (!actor)
         return;
+    const size_t* idx = gpuIdx(actor);
+    World* w = worldOf(actor);
+    if (idx && w)
+    {
+        const PxTransform& p = w->hostPoses[*idx];
+        pos[0] = p.p.x; pos[1] = p.p.y; pos[2] = p.p.z;
+        quat[0] = p.q.x; quat[1] = p.q.y; quat[2] = p.q.z; quat[3] = p.q.w;
+        const PxVec3& v = w->hostLinear[*idx];
+        const PxVec3& av = w->hostAngular[*idx];
+        vel[0] = v.x; vel[1] = v.y; vel[2] = v.z;
+        angvel[0] = av.x; angvel[1] = av.y; angvel[2] = av.z;
+        return;
+    }
     const PxTransform p = actor->getGlobalPose();
     pos[0] = p.p.x; pos[1] = p.p.y; pos[2] = p.p.z;
     quat[0] = p.q.x; quat[1] = p.q.y; quat[2] = p.q.z; quat[3] = p.q.w;
@@ -563,6 +776,41 @@ extern "C" void pxw_body_set_state(void* handle, const float* pos,
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
     if (!actor)
         return;
+    const size_t* idx = gpuIdx(actor);
+    World* w = worldOf(actor);
+    if (idx && w)
+    {
+        // В DirectGPU API состояние меняется только через GPU-буферы.
+        PxCudaContext* cuda = gCudaManager->getCudaContext();
+        const PxU32 n = 1;
+        const size_t i = *idx;
+        const CUdeviceptr indices = w->devIndices
+            + i * sizeof(PxRigidDynamicGPUIndex);
+        w->hostPoses[i] = PxTransform(PxVec3(pos[0], pos[1], pos[2]),
+            PxQuat(quat[0], quat[1], quat[2], quat[3]));
+        w->hostLinear[i] = PxVec3(vel[0], vel[1], vel[2]);
+        w->hostAngular[i] = PxVec3(angvel[0], angvel[1], angvel[2]);
+        cuda->memcpyHtoD(w->devPoses + i * sizeof(PxTransform),
+            &w->hostPoses[i], sizeof(PxTransform));
+        cuda->memcpyHtoD(w->devLinear + i * sizeof(PxVec3),
+            &w->hostLinear[i], sizeof(PxVec3));
+        cuda->memcpyHtoD(w->devAngular + i * sizeof(PxVec3),
+            &w->hostAngular[i], sizeof(PxVec3));
+        PxDirectGPUAPI& api = w->scene->getDirectGPUAPI();
+        api.setRigidDynamicData(reinterpret_cast<const void*>(
+            w->devPoses + i * sizeof(PxTransform)),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(indices),
+            PxRigidDynamicGPUAPIWriteType::eGLOBAL_POSE, n);
+        api.setRigidDynamicData(reinterpret_cast<const void*>(
+            w->devLinear + i * sizeof(PxVec3)),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(indices),
+            PxRigidDynamicGPUAPIWriteType::eLINEAR_VELOCITY, n);
+        api.setRigidDynamicData(reinterpret_cast<const void*>(
+            w->devAngular + i * sizeof(PxVec3)),
+            reinterpret_cast<const PxRigidDynamicGPUIndex*>(indices),
+            PxRigidDynamicGPUAPIWriteType::eANGULAR_VELOCITY, n);
+        return;
+    }
     actor->setGlobalPose(PxTransform(PxVec3(pos[0], pos[1], pos[2]),
         PxQuat(quat[0], quat[1], quat[2], quat[3])));
     if (PxRigidDynamic* body = actor->is<PxRigidDynamic>())
@@ -594,14 +842,22 @@ extern "C" void pxw_body_set_collidable(void* handle, int on)
 extern "C" void pxw_body_force(void* handle, float x, float y, float z)
 {
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
-    if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
+    const size_t* idx = gpuIdx(actor);
+    World* w = worldOf(actor);
+    if (idx && w)
+        w->hostForces[*idx] += PxVec3(x, y, z);
+    else if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
         body->addForce(PxVec3(x, y, z));
 }
 
 extern "C" void pxw_body_torque(void* handle, float x, float y, float z)
 {
     PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
-    if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
+    const size_t* idx = gpuIdx(actor);
+    World* w = worldOf(actor);
+    if (idx && w)
+        w->hostTorques[*idx] += PxVec3(x, y, z);
+    else if (PxRigidDynamic* body = actor ? actor->is<PxRigidDynamic>() : nullptr)
         body->addTorque(PxVec3(x, y, z));
 }
 
