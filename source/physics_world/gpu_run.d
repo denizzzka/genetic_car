@@ -189,6 +189,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                     batch.read(pos);
                     baseline[i * 3 + 2] = pos[i * 3 + 2];
                     farthest[i] = 0.0;
+                    retries[i].shiftWindow(time);
                 }
                 retries[i].noteRestore(time);
                 ++retryCount;
@@ -227,6 +228,7 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                 batch.read(pos);
                 farthest[i] = 0.0;
                 baseline[i * 3 + 2] = pos[i * 3 + 2];
+                retries[i].shiftWindow(time);
             }
             retries[i].noteRestore(time);
             ++retryCount;
