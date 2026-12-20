@@ -1005,6 +1005,7 @@ class BuggyScene: Scene
     {
         WorldSnapshot* snap;
         double releaseStart, releaseEnd;
+        const uint attemptsBefore = liveRetry.attempts;
         const bool ok = noProgress
             ? liveRetry.noProgress(liveHistory, snap, releaseStart,
                 releaseEnd, livePhysics.time)
@@ -1034,9 +1035,12 @@ class BuggyScene: Scene
         liveFailTime = 0.0;
         liveNoBlink_.length = 0;
 
-        writefln("live: откат %d, стратегия %s, снимок %.2f, газ с %.2f по %.2f",
-            liveRetry.attempts, liveRetry.action, snapTime, releaseStart,
-            releaseEnd);
+        // Повторный сход внутри окна не начинает новую попытку - не шумим.
+        if (liveRetry.attempts != attemptsBefore)
+            writefln("live: откат %d, стратегия %s, %s %.2f, газ с %.2f по %.2f",
+                liveRetry.attempts, liveRetry.action,
+                snap !is null ? "снимок" : "на месте", snapTime,
+                releaseStart, releaseEnd);
         return true;
     }
 
