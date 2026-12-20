@@ -181,16 +181,19 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
                     failed[i] = true;
                     continue;
                 }
-                batch.restoreBody(next.slot, cast(uint)i);
-                progressAtRestore[i] = next.progress;
-                progressAbs[i] = next.progress;
+                if (next !is null)
+                {
+                    batch.restoreBody(next.slot, cast(uint)i);
+                    progressAtRestore[i] = next.progress;
+                    progressAbs[i] = next.progress;
+                    batch.read(pos);
+                    baseline[i * 3 + 2] = pos[i * 3 + 2];
+                    farthest[i] = 0.0;
+                }
                 retries[i].noteRestore(time);
                 ++retryCount;
-                histories[i].truncateAfter(next.time);
-                batch.read(pos);
-                baseline[i * 3 + 2] = pos[i * 3 + 2];
-                farthest[i] = 0.0;
-                lastProgress[i] = next.time;
+                histories[i].truncateAfter(next !is null ? next.time : time);
+                lastProgress[i] = next !is null ? next.time : time;
                 continue;
             }
             if (retries[i].succeeded(progressAbs[i]))
@@ -208,25 +211,28 @@ void runPhysicsGpu(const Buggy[] buggies, double seconds, PhysicsResult[] runs)
             retries[i].beginFailure(RunOutcome.stalled, time, progressAbs[i]);
             GpuSlot* snap;
             double releaseStart, releaseEnd;
-            if (!retries[i].select(histories[i], snap, releaseStart, releaseEnd))
+            if (!retries[i].select(histories[i], snap, releaseStart, releaseEnd,
+                time))
             {
                 retries[i].reset();
                 histories[i].clear();
                 failed[i] = true;
                 continue;
             }
-            batch.restoreBody(snap.slot, cast(uint)i);
-            progressAtRestore[i] = snap.progress;
-            progressAbs[i] = snap.progress;
+            if (snap !is null)
+            {
+                batch.restoreBody(snap.slot, cast(uint)i);
+                progressAtRestore[i] = snap.progress;
+                progressAbs[i] = snap.progress;
+                batch.read(pos);
+                farthest[i] = 0.0;
+                baseline[i * 3 + 2] = pos[i * 3 + 2];
+            }
             retries[i].noteRestore(time);
             ++retryCount;
             maxAttempts = max(maxAttempts, cast(size_t)retries[i].attempts);
-            histories[i].truncateAfter(snap.time);
-            batch.read(pos);
-            const float z = pos[i * 3 + 2];
-            farthest[i] = 0.0;
-            lastProgress[i] = snap.time;
-            baseline[i * 3 + 2] = z;
+            histories[i].truncateAfter(snap !is null ? snap.time : time);
+            lastProgress[i] = snap !is null ? snap.time : time;
         }
     }
 
@@ -261,15 +267,15 @@ unittest
     retry.beginFailure(RunOutcome.stalled, 20.0, 40.0);
     GpuSlot* snap;
     double releaseStart, releaseEnd;
-    assert(retry.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.slot == 3, "снимок не дальше прогресса схода");
-    assert(releaseStart == 15.0 && releaseEnd == 20.0);
+    assert(retry.select(history, snap, releaseStart, releaseEnd, 20.0));
+    assert(snap is null, "газ на месте не требует снимка");
+    assert(releaseStart == 20.0 && releaseEnd == 25.0);
 
     retry.beginFailure(RunOutcome.stalled, 21.0, 40.0);
-    assert(retry.select(history, snap, releaseStart, releaseEnd));
-    assert(snap.slot == 3, "вторая попытка тоже на месте");
+    assert(retry.select(history, snap, releaseStart, releaseEnd, 21.0));
+    assert(snap is null, "вторая попытка тоже на месте");
 
-    history.truncateAfter(snap.time);
+    history.truncateAfter(21.0);
     assert(history.latestBefore(0.0) is null, "старые снимки обрезаны");
 }
 

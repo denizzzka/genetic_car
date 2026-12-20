@@ -192,12 +192,15 @@ struct RetryState
                 cast(string) why, now, progress, calibrated(),
                 canRetry(progress));
         lastWhy = why;
-        failProgress_ = progress;
         if (!active)
         {
             active = true;
             attempts = 0;
             failTime = now;
+            // Точка схода фиксируется на весь эпизод: иначе каждый быстрый
+            // повторный сход после отката сдвигал бы цель лестницы дальше
+            // назад, и машина уезжала туда, где давно уже проехала.
+            failProgress_ = progress;
             stage = RetryStage.inPlace;
             stageTries_ = 0;
         }
@@ -208,7 +211,7 @@ struct RetryState
     /// Выбрать снимок и окно действия. Восстановление мира и внешнего
     /// состояния делает вызывающий: у живого заезда и фитнеса они разные.
     bool select(H, T)(ref H history, out T* snapshot,
-        out double releaseStart, out double releaseEnd)
+        out double releaseStart, out double releaseEnd, double now)
     {
         static assert(is(H.Value == T),
             "снимок должен быть типом значения истории");
@@ -218,11 +221,11 @@ struct RetryState
             active = false;
             return false;
         }
-        return selectLadder(history, snapshot, releaseStart, releaseEnd);
+        return selectLadder(history, snapshot, releaseStart, releaseEnd, now);
     }
 
     private bool selectLadder(H, T)(ref H history, out T* snapshot,
-        out double releaseStart, out double releaseEnd)
+        out double releaseStart, out double releaseEnd, double now)
     {
         if (stage == RetryStage.rocking && stageTries_ >= triesPerStage)
         {
@@ -252,6 +255,30 @@ struct RetryState
                 action = RetryAction.rock;
                 break;
         }
+        // «На месте» и раскачка продолжают текущее состояние: откат к
+        // последнему снимку возвращал машину уже в сломанную позу и заезд
+        // обрывался через доли секунды. Пустой снимок означает «не трогать».
+        if (stage == RetryStage.inPlace || stage == RetryStage.rocking)
+        {
+            snapshot = null;
+            releaseStart = now;
+            releaseEnd = now + (action == RetryAction.rock
+                ? rockProgressWindow : progressWindow);
+            noteRestore(now);
+            ++attempts;
+            ++retriesUsed;
+            ++totalRetries;
+            if (retryLog)
+                writefln("RETRY in place stage=%s action=%s fail=%.2f t=%.2f",
+                    stage, action, failProgress_, now);
+            ++stageTries_;
+            if (stageTries_ >= triesPerStage && stage < RetryStage.rocking)
+            {
+                ++stage;
+                stageTries_ = 0;
+            }
+            return true;
+        }
         auto snap = history.latestBeforeProgress(target);
         if (snap is null)
             snap = history.oldest();
@@ -260,6 +287,10 @@ struct RetryState
             active = false;
             return false;
         }
+        if (retryLog)
+            writefln("RETRY pick stage=%s fail=%.2f d3=%.2f d5=%.2f d10=%.2f target=%.2f snapT=%.2f snapP=%.2f",
+                stage, failProgress_, calmD3_, calmD5_, calmD10_, target,
+                snap.time, cast(double) snap.progress);
         setWindow(snap, releaseStart, releaseEnd);
         ++stageTries_;
         if (stageTries_ >= triesPerStage && stage < RetryStage.rocking)
@@ -334,7 +365,7 @@ struct RetryState
     bool noProgress(H, T)(ref H history, out T* snapshot,
         out double releaseStart, out double releaseEnd, double now)
     {
-        return select(history, snapshot, releaseStart, releaseEnd);
+        return select(history, snapshot, releaseStart, releaseEnd, now);
     }
 
     /// Сброс попыток после удачного отката: замер distances и бюджет остаются.
@@ -390,7 +421,7 @@ unittest
     early.beginFailure(RunOutcome.stalled, 1.0, 2.0);
     Slot* snap;
     double from, to;
-    assert(!early.select(history, snap, from, to));
+    assert(!early.select(history, snap, from, to, 1.0));
 
     // Откаты идут по расстоянию от схода: d3=6, d5=10, d10=20.
     retry.beginFailure(RunOutcome.cabinGround, 20.0, 40.0);
@@ -403,13 +434,19 @@ unittest
     static const double[5] targets = [40.0, 34.0, 30.0, 20.0, 40.0];
     foreach (i; 0 .. retryBudget)
     {
-        assert(retry.stage == stages[i / triesPerStage]);
-        assert(retry.select(history, snap, from, to));
+        const RetryStage stageBefore = retry.stage;
+        assert(stageBefore == stages[i / triesPerStage]);
+        assert(retry.select(history, snap, from, to, 20.0));
         assert(retry.action == acts[i / triesPerStage]);
-        assert(snap.progress <= targets[i / triesPerStage] + 1e-6,
-            "снимок должен быть не дальше целевого расстояния");
+        const bool inPlaceOrRock = stageBefore == RetryStage.inPlace
+            || stageBefore == RetryStage.rocking;
+        assert((snap is null) == inPlaceOrRock,
+            "на месте и раскачка не требуют восстановления");
+        if (snap !is null)
+            assert(snap.progress <= targets[i / triesPerStage] + 1e-6,
+                "снимок должен быть не дальше целевого расстояния");
     }
-    assert(!retry.select(history, snap, from, to), "бюджет 15 исчерпан");
+    assert(!retry.select(history, snap, from, to, 20.0), "бюджет 15 исчерпан");
     assert(!retry.active);
 
     // После проезда 0.5 м бюджет шагов сбрасывается, общий счётчик - нет.
@@ -420,8 +457,8 @@ unittest
     assert(retry.totalRetries == retryBudget);
     retry.beginFailure(RunOutcome.stalled, 21.0, 45.0);
     foreach (_; 0 .. retryBudget)
-        assert(retry.select(history, snap, from, to));
-    assert(!retry.select(history, snap, from, to));
+        assert(retry.select(history, snap, from, to, 20.0));
+    assert(!retry.select(history, snap, from, to, 20.0));
     assert(retry.totalRetries == 2 * retryBudget);
 
     // Повторный проезд того же участка после отката успехом не считается:
@@ -438,8 +475,8 @@ unittest
     retry.reset();
     retry.totalRetries = maxTotalRetries - 1;
     retry.beginFailure(RunOutcome.stalled, 22.0, 50.0);
-    assert(retry.select(history, snap, from, to));
-    assert(!retry.select(history, snap, from, to),
+    assert(retry.select(history, snap, from, to, 20.0));
+    assert(!retry.select(history, snap, from, to, 20.0),
         "общий счётчик 100 откатов исчерпан");
 
     // Застой начинается с газа, касание - со сброса.
@@ -447,6 +484,6 @@ unittest
     foreach (i; 0 .. 21)
         stall.observe(1.0 * i, 2.0 * i, 2.0);
     stall.beginFailure(RunOutcome.stalled, 20.0, 40.0);
-    assert(stall.select(history, snap, from, to));
+    assert(stall.select(history, snap, from, to, 20.0));
     assert(stall.action == RetryAction.gas);
 }

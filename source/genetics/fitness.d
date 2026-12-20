@@ -427,9 +427,13 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
                 retry.beginFailure(stepFailure, physics.time, farthest);
                 FitnessSnapshot* snap;
                 double releaseStart, releaseEnd;
-                if (retry.select(history, snap, releaseStart, releaseEnd))
+                if (retry.select(history, snap, releaseStart, releaseEnd,
+                    physics.time))
                 {
-                    restoreFitness(snap);
+                    if (snap !is null)
+                        restoreFitness(snap);
+                    else
+                        history.truncateAfter(physics.time);
                     continue;
                 }
             }

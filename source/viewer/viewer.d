@@ -102,7 +102,7 @@ class BuggyScene: Scene
 
     /// Ускорение живого заезда: F переключает 1x, 2x, 4x. На счётчики
     /// схода и моргания оно не влияет - там идёт реальное время.
-    private static const double[] liveSpeeds = [1.0, 2.0, 4.0];
+    private static const double[] liveSpeeds = [1.0, 2.0, 4.0, 8.0];
     private size_t liveSpeedIndex;
     private bool fWasHandled_;
 
@@ -1008,17 +1008,27 @@ class BuggyScene: Scene
         const bool ok = noProgress
             ? liveRetry.noProgress(liveHistory, snap, releaseStart,
                 releaseEnd, livePhysics.time)
-            : liveRetry.select(liveHistory, snap, releaseStart, releaseEnd);
+            : liveRetry.select(liveHistory, snap, releaseStart, releaseEnd,
+                livePhysics.time);
         if (!ok)
             return false;
 
-        const double snapTime = snap.time;
-        livePhysics.restoreState(*snap);
+        const double snapTime = snap !is null ? snap.time : livePhysics.time;
+        if (snap !is null)
+        {
+            livePhysics.restoreState(*snap);
+            if (routeVis !is null)
+                routeVis.restoreRoute(snap.route);
+            liveHistory.truncateAfter(snapTime);
+            liveSimTime = livePhysics.time;
+        }
+        else
+        {
+            // На месте и раскачка: состояние не трогаем, окно действия
+            // отсчитывается от текущего времени.
+            liveHistory.truncateAfter(livePhysics.time);
+        }
         liveRetry.noteRestore(livePhysics.time);
-        if (routeVis !is null)
-            routeVis.restoreRoute(snap.route);
-        liveHistory.truncateAfter(snapTime);
-        liveSimTime = livePhysics.time;
         liveTimeDebt = 0.0;
         liveFailed_ = false;
         liveFailTime = 0.0;
