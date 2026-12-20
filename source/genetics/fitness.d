@@ -454,7 +454,10 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
             double releaseStart, releaseEnd;
             if (retry.noProgress(history, snap, releaseStart, releaseEnd, physics.time))
             {
-                restoreFitness(snap);
+                if (snap !is null)
+                    restoreFitness(snap);
+                else
+                    history.truncateAfter(physics.time);
                 continue;
             }
             history.clear();
