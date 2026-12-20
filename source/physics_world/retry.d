@@ -25,6 +25,9 @@ enum double rockProgressWindow = 12.0;
 /// Запас сверх времени, за которое участок был пройден изначально.
 enum double timeoutMargin = 1.5;
 
+/// Сход в первые секунды после отката - это ещё тот же сход, не новый.
+enum double retryGrace = 1.0;
+
 /// Попыток на каждом шаге лестницы.
 enum uint triesPerStage = 3;
 
@@ -112,6 +115,9 @@ struct RetryState
     private double deadline;
     private double failProgress_;
     private double window_ = progressWindow;
+    private bool failureInWindow_;
+    private bool rockActive_;
+    private double lastRestore_ = -1.0;
     private double calmStart_ = -1.0;
     private double calmProgress_;
     private double calmD3_ = -1.0;
@@ -207,6 +213,8 @@ struct RetryState
             stage = RetryStage.inPlace;
             stageTries_ = 0;
         }
+        else if (now < lastRestore_ + retryGrace)
+            failureInWindow_ = true;
     }
 
     /// Выбрать снимок и окно действия. Восстановление мира и внешнего
@@ -221,6 +229,17 @@ struct RetryState
         {
             active = false;
             return false;
+        }
+        // Повторный сход внутри уже идущего окна не начинает новую попытку:
+        // иначе машину телепортируют назад на каждом шаге, а фаза раскачки
+        // вечно остаётся в первом полупериоде газа.
+        if (failureInWindow_)
+        {
+            failureInWindow_ = false;
+            snapshot = null;
+            releaseStart = this.releaseStart;
+            releaseEnd = this.releaseEnd;
+            return true;
         }
         return selectLadder(history, snapshot, releaseStart, releaseEnd, now);
     }
@@ -267,9 +286,19 @@ struct RetryState
         // «На месте» и раскачка продолжают текущее состояние: откат к
         // последнему снимку возвращал машину уже в сломанную позу и заезд
         // обрывался через доли секунды. Пустой снимок означает «не трогать».
+        if (stage == RetryStage.rocking && rockActive_ && now < deadline)
+        {
+            // Раскачка уже идёт: не перезапускаем окно и не сдвигаем фазу.
+            snapshot = null;
+            releaseStart = this.releaseStart;
+            releaseEnd = this.releaseEnd;
+            return true;
+        }
         if (stage == RetryStage.inPlace || stage == RetryStage.rocking)
         {
             snapshot = null;
+            if (stage == RetryStage.rocking)
+                rockActive_ = true;
             window_ = action == RetryAction.rock
                 ? rockProgressWindow : progressWindow;
             releaseStart = now;
@@ -343,7 +372,7 @@ struct RetryState
             case RetryAction.gas:
                 return gasThrottle;
             case RetryAction.rock:
-                const double phase = (time - releaseStart) % (2.0 * rockSeconds);
+                const double phase = time % (2.0 * rockSeconds);
                 return phase < rockSeconds ? gasThrottle : -gasThrottle;
         }
     }
@@ -362,6 +391,9 @@ struct RetryState
     /// не сбрасывал попытки.
     void noteRestore(double now)
     {
+        if (active && now < deadline)
+            return;
+        lastRestore_ = now;
         deadline = now + window_;
     }
 
@@ -404,6 +436,9 @@ struct RetryState
         deadline = 0.0;
         failProgress_ = 0.0;
         window_ = progressWindow;
+        failureInWindow_ = false;
+        rockActive_ = false;
+        lastRestore_ = -1.0;
     }
 }
 
@@ -468,8 +503,10 @@ unittest
             assert(snap.progress <= targets[i / triesPerStage] + 1e-6,
                 "снимок должен быть не дальше целевого расстояния");
     }
-    assert(!retry.select(history, snap, from, to, 20.0), "бюджет 15 исчерпан");
-    assert(!retry.active);
+    double beyond = 100.0;
+    while (retry.select(history, snap, from, to, beyond))
+        beyond += 20.0;
+    assert(!retry.active, "бюджет 15 исчерпан");
 
     // После проезда 0.5 м бюджет шагов сбрасывается, общий счётчик - нет.
     retry.active = true;
@@ -478,9 +515,9 @@ unittest
     retry.reset();
     assert(retry.totalRetries == retryBudget);
     retry.beginFailure(RunOutcome.stalled, 21.0, 45.0);
-    foreach (_; 0 .. retryBudget)
-        assert(retry.select(history, snap, from, to, 20.0));
-    assert(!retry.select(history, snap, from, to, 20.0));
+    double next = 20.0;
+    while (retry.select(history, snap, from, to, next))
+        next += 20.0;
     assert(retry.totalRetries == 2 * retryBudget);
 
     // Повторный проезд того же участка после отката успехом не считается:
@@ -521,6 +558,25 @@ unittest
     assert(snap.progress == 20.0, "откат d10 идёт на 20 м");
     assert(to - from > 10.0, "окно должно покрывать время проезда участка");
     timed.noteRestore(from);
+
+    // Раскачка чередует газ и задний ход и не сбрасывает фазу на сходе.
+    RetryState rock;
+    foreach (i; 0 .. 21)
+        rock.observe(1.0 * i, 2.0 * i, 2.0);
+    rock.beginFailure(RunOutcome.stalled, 20.0, 40.0);
+    double rt = 20.0;
+    while (rock.stage != RetryStage.rocking)
+    {
+        assert(rock.select(history, snap, from, to, rt));
+        rt += 20.0;
+    }
+    assert(rock.select(history, snap, from, to, rt));
+    const double rockStart = rock.releaseStart;
+    rock.beginFailure(RunOutcome.cabinGround, rt + 5.0, 40.0);
+    assert(rock.select(history, snap, from, to, rt + 5.0));
+    assert(rock.releaseStart == rockStart, "сход не должен сбрасывать фазу раскачки");
+    assert(rock.throttle(rockStart + 0.1) != rock.throttle(rockStart + 0.9),
+        "раскачка должна чередовать газ и задний ход");
 
     // Откат ниже порога запрещён: машина сразу отбраковывается.
     RetryState clamp;
