@@ -26,12 +26,6 @@ extern(C) alias WorldContactsFn = uint function(void*, void**, uint);
 extern(C) alias WorldDestroyFn = void function(void*);
 extern(C) alias WorldSetGroundEnabledFn = void function(void*, int);
 extern(C) alias BodySetGroupFn = void function(void*, uint);
-extern(C) alias BodyGpuSlotFn = int function(void*);
-extern(C) alias WorldSetControlFn = void function(void*, uint, uint, const(int)*,
-    const(float)*, int, float, float, float, float, float, float, float, float,
-    float, float, float, float, const(float)*, const(float)*);
-extern(C) alias WorldSetReadbackFn = void function(void*, int);
-extern(C) alias WorldSetRouteFn = void function(void*, const(float)*, uint);
 extern(C) alias ShapeFn = void* function(float, float, float);
 extern(C) alias HeightFieldFn = void* function(const(float)*, uint, float);
 extern(C) alias ShapeDestroyFn = void function(void*);
@@ -70,10 +64,6 @@ private struct PhysXLib
     WorldDestroyFn worldDestroy;
     WorldSetGroundEnabledFn setGroundEnabled;
     BodySetGroupFn bodySetGroup;
-    BodyGpuSlotFn bodyGpuSlot;
-    WorldSetControlFn worldSetControl;
-    WorldSetReadbackFn worldSetReadback;
-    WorldSetRouteFn worldSetRoute;
     ShapeFn shapeBox;
     ShapeFn shapeCylinder;
     ShapeFn shapeTube;
@@ -123,14 +113,6 @@ private struct PhysXLib
             "pxw_world_set_ground_enabled");
         lib_.bodySetGroup = cast(BodySetGroupFn) sym(lib_.handle,
             "pxw_body_set_group");
-        lib_.bodyGpuSlot = cast(BodyGpuSlotFn) sym(lib_.handle,
-            "pxw_body_gpu_slot");
-        lib_.worldSetControl = cast(WorldSetControlFn) sym(lib_.handle,
-            "pxw_world_set_control");
-        lib_.worldSetReadback = cast(WorldSetReadbackFn) sym(lib_.handle,
-            "pxw_world_set_readback");
-        lib_.worldSetRoute = cast(WorldSetRouteFn) sym(lib_.handle,
-            "pxw_world_set_route");
         lib_.shapeBox = cast(ShapeFn) sym(lib_.handle, "pxw_shape_box");
         lib_.shapeCylinder = cast(ShapeFn) sym(lib_.handle, "pxw_shape_cylinder");
         lib_.shapeTube = cast(ShapeFn) sym(lib_.handle, "pxw_shape_tube");
@@ -561,45 +543,6 @@ final class PhysXWorld: PhysWorld
             if (px !is null)
                 lib.bodySetGroup(px.handle, group);
         }
-    }
-
-    int gpuSlot(PhysBody body)
-    {
-        auto lib = PhysXLib.instance();
-        if (lib.bodyGpuSlot is null)
-            return -1;
-        auto px = cast(PhysXBody) body;
-        return px !is null ? lib.bodyGpuSlot(px.handle) : -1;
-    }
-
-    void setGpuControl(uint car, const(int)[] slots, const(float)[] signs,
-        int master, float throttle, float motorPower, float desiredX,
-        float desiredZ, float steerGain, float dampGain, float maxWheelTorque,
-        float maxSteerTorque, float slipRatio, float launchSpeed,
-        float spinGain, float maxAccel, const(float)[] radii,
-        const(float)[] inertias)
-    {
-        auto lib = PhysXLib.instance();
-        if (lib.worldSetControl !is null)
-            lib.worldSetControl(handle_, car, cast(uint)slots.length,
-                slots.ptr, signs.ptr, master, throttle, motorPower,
-                desiredX, desiredZ, steerGain, dampGain, maxWheelTorque,
-                maxSteerTorque, slipRatio, launchSpeed, spinGain, maxAccel,
-                radii.ptr, inertias.ptr);
-    }
-
-    void setGpuReadback(bool on)
-    {
-        auto lib = PhysXLib.instance();
-        if (lib.worldSetReadback !is null)
-            lib.worldSetReadback(handle_, on ? 1 : 0);
-    }
-
-    void setGpuRoute(const(float)[] points)
-    {
-        auto lib = PhysXLib.instance();
-        if (lib.worldSetRoute !is null && points.length >= 4)
-            lib.worldSetRoute(handle_, points.ptr, cast(uint)(points.length / 2));
     }
 
     override double updateRate() @property { return 120.0; }

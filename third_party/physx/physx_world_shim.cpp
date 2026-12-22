@@ -16,33 +16,6 @@
 
 using namespace physx;
 
-// CUDA-контроль: структуры должны совпадать с gpu_control.cu.
-struct GpuControlData
-{
-    int wheelSlot[8];
-    float wheelSign[8];
-    float wheelRadius[8];
-    float wheelInertia[8];
-    int nWheels;
-    int steerSlot;
-    float throttle;
-    float motorPower;
-    float desiredX;
-    float desiredZ;
-    float steerGain;
-    float dampGain;
-    float maxWheelTorque;
-    float maxSteerTorque;
-    float slipRatio;
-    float launchSpeed;
-    float spinGain;
-    float maxAccel;
-    float lookahead;
-    int hasRoute;
-};
-
-extern "C" void launchComputeControl(const PxTransform*, const PxVec3*,
-    const PxVec3*, const GpuControlData*, int, const float*, unsigned, PxVec3*);
 
 namespace {
 
@@ -189,16 +162,6 @@ struct World
     PxVec3* hostTorques = nullptr;
     size_t gpuCapacity = 0;
     CUevent gpuEvent = nullptr;
-    CUevent torqueEvent = nullptr;
-    CUdeviceptr devControls = 0;
-    GpuControlData* hostControls = nullptr;
-    size_t controlCapacity = 0;
-    unsigned controlCount = 0;
-    bool readbackWanted = true;
-    CUdeviceptr devRoute = 0;
-    float* hostRoute = nullptr; // пары (x,right ; z,forward) в PhysX плоскости
-    unsigned routePointCount = 0;
-    size_t routeCapacity = 0;
 };
 
 std::unordered_map<PxRigidActor*, World*> gBodyWorld;
@@ -235,7 +198,6 @@ void ensureGpuCapacity(World* w, size_t need)
         cuda->memFree(w->devAngular);
         cuda->memFree(w->devForces);
         cuda->memFree(w->devTorques);
-        cuda->memFree(w->devControls);
     }
     cuda->memAlloc(&w->devIndices, cap * sizeof(PxRigidDynamicGPUIndex));
     cuda->memAlloc(&w->devPoses, cap * sizeof(PxTransform));
@@ -243,7 +205,6 @@ void ensureGpuCapacity(World* w, size_t need)
     cuda->memAlloc(&w->devAngular, cap * sizeof(PxVec3));
     cuda->memAlloc(&w->devForces, cap * sizeof(PxVec3));
     cuda->memAlloc(&w->devTorques, cap * sizeof(PxVec3));
-    cuda->memAlloc(&w->devControls, cap * sizeof(GpuControlData));
     delete[] w->hostIndices;
     delete[] w->hostPoses;
     delete[] w->hostLinear;
@@ -256,7 +217,6 @@ void ensureGpuCapacity(World* w, size_t need)
     w->hostAngular = new PxVec3[cap];
     w->hostForces = new PxVec3[cap];
     w->hostTorques = new PxVec3[cap];
-    w->hostControls = new GpuControlData[cap];
     w->gpuCapacity = cap;
 }
 
@@ -396,7 +356,6 @@ extern "C" void* pxw_world_create(float gravity)
         GpuGuard guard(true);
         PxCudaContext* cuda = gCudaManager->getCudaContext();
         cuda->eventCreate(&w->gpuEvent, 0);
-        cuda->eventCreate(&w->torqueEvent, 0);
     }
     w->material = createPhysicsMaterial();
     scene->setSimulationEventCallback(new ContactListener());
@@ -418,85 +377,6 @@ extern "C" void pxw_world_set_ground_enabled(void* handle, int on)
         return;
     const float y = on ? -0.55f : -1000.0f;
     w->ground->setGlobalPose(PxTransform(PxVec3(0.0f, y, 0.0f)));
-}
-
-extern "C" int pxw_body_gpu_slot(void* handle)
-{
-    PxRigidActor* actor = static_cast<PxRigidActor*>(handle);
-    World* w = worldOf(actor);
-    if (!w || !w->gpuDirect)
-        return -1;
-    auto it = w->gpuIndex.find(actor);
-    return it == w->gpuIndex.end() ? -1 : static_cast<int>(it->second);
-}
-
-extern "C" void pxw_world_set_route(void* handle, const float* points,
-    unsigned pointCount)
-{
-    World* w = static_cast<World*>(handle);
-    if (!w || !w->gpuDirect || !points || pointCount < 2)
-        return;
-    GpuGuard guard(true);
-    const size_t bytes = static_cast<size_t>(pointCount) * 2 * sizeof(float);
-    if (pointCount > w->routeCapacity)
-    {
-        if (w->devRoute)
-            gCudaManager->getCudaContext()->memFree(w->devRoute);
-        delete[] w->hostRoute;
-        gCudaManager->getCudaContext()->memAlloc(&w->devRoute, bytes);
-        w->hostRoute = new float[pointCount * 2];
-        w->routeCapacity = pointCount;
-    }
-    std::memcpy(w->hostRoute, points, bytes);
-    gCudaManager->getCudaContext()->memcpyHtoD(w->devRoute, w->hostRoute, bytes);
-    w->routePointCount = pointCount;
-}
-
-extern "C" void pxw_world_set_control(void* handle, unsigned car,
-    unsigned nWheels, const int* wheelSlots, const float* wheelSigns,
-    int masterSlot, float throttle, float motorPower, float desiredX,
-    float desiredZ, float steerGain, float dampGain, float maxWheelTorque,
-    float maxSteerTorque, float slipRatio, float launchSpeed, float spinGain,
-    float maxAccel, const float* radii, const float* inertias)
-{
-    World* w = static_cast<World*>(handle);
-    if (!w || !w->gpuDirect || car >= 64)
-        return;
-    GpuGuard guard(true);
-    ensureGpuCapacity(w, car + 1);
-    GpuControlData& c = w->hostControls[car];
-    c.nWheels = static_cast<int>(nWheels < 8 ? nWheels : 8);
-    for (unsigned i = 0; i < 8; ++i)
-    {
-        c.wheelSlot[i] = i < nWheels ? wheelSlots[i] : -1;
-        c.wheelSign[i] = i < nWheels ? wheelSigns[i] : 0.0f;
-        c.wheelRadius[i] = i < nWheels ? radii[i] : 1.0f;
-        c.wheelInertia[i] = i < nWheels ? inertias[i] : 1.0f;
-    }
-    c.steerSlot = masterSlot;
-    c.throttle = throttle;
-    c.motorPower = motorPower;
-    c.desiredX = desiredX;
-    c.desiredZ = desiredZ;
-    c.steerGain = steerGain;
-    c.dampGain = dampGain;
-    c.maxWheelTorque = maxWheelTorque;
-    c.maxSteerTorque = maxSteerTorque;
-    c.slipRatio = slipRatio;
-    c.launchSpeed = launchSpeed;
-    c.spinGain = spinGain;
-    c.maxAccel = maxAccel;
-    c.lookahead = 3.0f;
-    c.hasRoute = w->routePointCount >= 2 ? 1 : 0;
-    if (car + 1 > w->controlCount)
-        w->controlCount = car + 1;
-}
-
-extern "C" void pxw_world_set_readback(void* handle, int on)
-{
-    World* w = static_cast<World*>(handle);
-    if (w)
-        w->readbackWanted = on != 0;
 }
 
 static void worldStepImpl(World* w, float dt, unsigned count)
@@ -561,25 +441,9 @@ static void worldStepImpl(World* w, float dt, unsigned count)
         // Host-моменты (привод/антипробуксовка) - базовые; GPU может добавить
         // поверх, например руль. Так смешанный режим не теряет привод.
         cuda->memcpyHtoD(w->devTorques, w->hostTorques, n * sizeof(PxVec3));
-        if (w->controlCount)
-        {
-            cuda->memcpyHtoD(w->devControls, w->hostControls,
-                w->controlCount * sizeof(GpuControlData));
-            launchComputeControl(
-                reinterpret_cast<const PxTransform*>(w->devPoses),
-                reinterpret_cast<const PxVec3*>(w->devLinear),
-                reinterpret_cast<const PxVec3*>(w->devAngular),
-                reinterpret_cast<const GpuControlData*>(w->devControls),
-                static_cast<int>(w->controlCount),
-                reinterpret_cast<const float*>(w->devRoute),
-                w->routePointCount,
-                reinterpret_cast<PxVec3*>(w->devTorques));
-            cuda->eventRecord(w->torqueEvent, 0);
-        }
         api.setRigidDynamicData(reinterpret_cast<const void*>(w->devTorques),
             reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
-            PxRigidDynamicGPUAPIWriteType::eTORQUE, n,
-                w->controlCount ? w->torqueEvent : nullptr, w->gpuEvent);
+            PxRigidDynamicGPUAPIWriteType::eTORQUE, n, nullptr, w->gpuEvent);
         std::memset(w->hostForces, 0, n * sizeof(PxVec3));
         std::memset(w->hostTorques, 0, n * sizeof(PxVec3));
 
@@ -594,14 +458,12 @@ static void worldStepImpl(World* w, float dt, unsigned count)
                     PxRigidDynamicGPUAPIWriteType::eFORCE, n, nullptr, w->gpuEvent);
                 api.setRigidDynamicData(reinterpret_cast<const void*>(w->devTorques),
                     reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
-                    PxRigidDynamicGPUAPIWriteType::eTORQUE, n,
-                w->controlCount ? w->torqueEvent : nullptr, w->gpuEvent);
+                    PxRigidDynamicGPUAPIWriteType::eTORQUE, n, nullptr, w->gpuEvent);
             }
             w->scene->simulate(dt);
             w->scene->fetchResults(true);
         }
 
-        if (w->readbackWanted)
         {
             api.getRigidDynamicData(reinterpret_cast<void*>(w->devPoses),
                 reinterpret_cast<const PxRigidDynamicGPUIndex*>(w->devIndices),
@@ -696,8 +558,6 @@ extern "C" void pxw_world_destroy(void* handle)
         PxCudaContext* cuda = gCudaManager->getCudaContext();
         if (w->gpuEvent)
             cuda->eventDestroy(w->gpuEvent);
-        if (w->torqueEvent)
-            cuda->eventDestroy(w->torqueEvent);
     }
     if (w->gpuDirect && w->devIndices)
     {
@@ -709,8 +569,6 @@ extern "C" void pxw_world_destroy(void* handle)
         cuda->memFree(w->devAngular);
         cuda->memFree(w->devForces);
         cuda->memFree(w->devTorques);
-        if (w->devControls)
-            cuda->memFree(w->devControls);
     }
     delete[] w->hostIndices;
     delete[] w->hostPoses;
@@ -718,7 +576,6 @@ extern "C" void pxw_world_destroy(void* handle)
     delete[] w->hostAngular;
     delete[] w->hostForces;
     delete[] w->hostTorques;
-    delete[] w->hostControls;
     for (PxRigidActor* actor: w->dynamics)
         gBodyWorld.erase(actor);
     PX_RELEASE(w->scene);
