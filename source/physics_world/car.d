@@ -684,8 +684,9 @@ final class BuggyPhysics
                     routePts[i * 2 + 1] = -p.y;
                 }
                 px.setGpuRoute(routePts);
+                import physics_world.engineselect : physXDriveScale;
                 px.setGpuControl(controlCar_, slots[0 .. n], signs[0 .. n],
-                    steerSlot, throttle, buggy_.frame.motorPower,
+                    steerSlot, throttle, buggy_.frame.motorPower * physXDriveScale,
                     desiredX, desiredZ,
                     60.0f, 10.0f, cap, 60.0f,
                     wheelSlipRatio, wheelLaunchSurfaceSpeed, wheelSpinGain,

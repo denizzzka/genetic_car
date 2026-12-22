@@ -30,6 +30,7 @@ struct GpuControl
     float maxAccel;
     float lookahead;
     int hasRoute;
+    float dt;
 };
 
 __device__ static float3 add3(const float3 a, const float3 b)
@@ -134,8 +135,31 @@ extern "C" __global__ void computeControlKernel(
         if (t > c.maxWheelTorque) t = c.maxWheelTorque;
         if (t < -c.maxWheelTorque) t = -c.maxWheelTorque;
         float3 out = torques[slot];
-        torques[slot] = make_float3(out.x + axle.x * t,
+        out = make_float3(out.x + axle.x * t,
             out.y + axle.y * t, out.z + axle.z * t);
+        torques[slot] = out;
+
+        // Антипробуксовка с усилением controlPeriod, как на CPU.
+        if (c.spinGain > 0.0f && c.wheelRadius[k] > 1e-4f)
+        {
+            const float3 w = angular[slot];
+            const float spin = axle.x * w.x + axle.y * w.y + axle.z * w.z;
+            const float speed = fabsf(linear[slot].z);
+            const float allowed = fmaxf(speed * (1.0f + c.slipRatio),
+                c.launchSpeed) / c.wheelRadius[k];
+            const float excess = fabsf(spin) - allowed;
+            if (excess > 0.0f)
+            {
+                const float gain = fminf(c.spinGain,
+                    0.75f * 2.0f * c.wheelInertia[k] / c.dt);
+                // CPU держит момент 8 шагов (15 Гц), ядро считает каждый шаг:
+                // ослабляем, чтобы не поставить P-петлю на границу устойчивости.
+                float ct = fminf(excess * gain * 0.01f, c.wheelInertia[k] * c.maxAccel);
+                if (spin > 0.0f) ct = -ct;
+                torques[slot] = make_float3(out.x + axle.x * ct,
+                    out.y + axle.y * ct, out.z + axle.z * ct);
+            }
+        }
     }
 
     // Руль: момент на steer-сборке вокруг её локальной Y (ось шарнира).
