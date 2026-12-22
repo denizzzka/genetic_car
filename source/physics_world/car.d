@@ -410,6 +410,8 @@ final class BuggyPhysics
     private bool ownsTerrainWorld_ = true;
     private bool tracksTerrain_ = true;
     private vec3 placementOffset_ = vec3(0.0f, 0.0f, 0.0f);
+    private bool gpuControl_;
+    private uint controlCar_;
 
     /// Свой мир: создаётся локально и забирается с собой (тесты/вьюер).
     this(const Buggy buggy, TerrainSurface terrain = null)
@@ -426,6 +428,7 @@ final class BuggyPhysics
         world = pooledWorld;
         ownsWorld_ = false;
         world.useCallingThread();
+        initGpuControl();
 
         // Контакт колёс — провал заезда, но тела всё равно должны разойтись
         // честно: пару решаем и долаживаем.
@@ -460,6 +463,7 @@ final class BuggyPhysics
         tracksTerrain_ = false;
         terrainWorld_ = sharedTerrain;
         world.useCallingThread();
+        initGpuControl();
         world.setInteraction(Interaction(BodyRole.wheel, BodyRole.wheel,
             ContactResponse.resolveAndReport, wheelWheelFriction,
             wheelWheelFriction, wheelWheelElasticity));
@@ -589,6 +593,23 @@ final class BuggyPhysics
 
     /// сбрасывается внутри него, поэтому подаётся каждый шаг заново. Пассивные
     /// колёса на осях катятся сами — их везёт сцепление с землёй.
+    private void initGpuControl()
+    {
+        import std.process : environment;
+        import physics_world.engine_physx : PhysXWorld;
+        if (environment.get("PX_GPU", null) is null
+            || environment.get("PX_GPU_CONTROL", "0") != "1")
+            return;
+        if (cast(PhysXWorld) world !is null)
+            gpuControl_ = true;
+    }
+
+    /// Номер машины в общем списке управления (для флота).
+    void controlCar(uint index)
+    {
+        controlCar_ = index;
+    }
+
     void control(double dt, float throttle)
     {
         if (world is null)
@@ -600,7 +621,8 @@ final class BuggyPhysics
         failWheels_.length = 0;
 
         controlAccum_ += dt;
-        if (controlAccum_ >= controlPeriod - 1e-9)
+        const bool controlTick = controlAccum_ >= controlPeriod - 1e-9;
+        if (controlTick)
         {
             controlAccum_ -= controlPeriod;
             foreach (ref v; heldDrive_)
@@ -611,11 +633,72 @@ final class BuggyPhysics
             applyWheelSpinGovernor(controlPeriod);
             applySteer();
         }
-        applyHeldTorques();
-        if (steerJoint_ !is null)
+        import std.process : environment;
+        const bool gpuMotor = gpuControl_
+            && environment.get("PX_GPU_MOTOR", "0") == "1";
+        if (!gpuMotor)
+            applyHeldTorques();
+        if (gpuControl_)
         {
-            import physics_world.engine_physx : applySteerDrive;
-            applySteerDrive(steerJoint_);
+            import physics_world.engine_physx : PhysXWorld;
+            auto px = cast(PhysXWorld) world;
+            px.setGpuReadback(true);
+            if (controlTick)
+            {
+                import std.process : environment;
+                applySteer();
+                const float yaw = steerJoint_ is null
+                    ? 0.0f : steerJoint_.targetYaw;
+                const int steerSlot = steer !is null ? px.gpuSlot(steer) : -1;
+                const float desiredX = cast(float) sin(yaw);
+                const float desiredZ = cast(float) cos(yaw);
+                int[8] slots;
+                float[8] signs;
+                float[8] radii;
+                float[8] inertias;
+                uint n = 0;
+                float cap = 0.0f;
+                if (gpuMotor)
+                {
+                    foreach (i, w; wheelBodies)
+                    {
+                        if (w is null || i >= buggy_.frame.anchors.length
+                            || buggy_.frame.anchors[i].kind != AnchorKind.motorWheel)
+                            continue;
+                        const int slot = px.gpuSlot(w);
+                        if (slot < 0 || n >= slots.length)
+                            continue;
+                        slots[n] = slot;
+                        signs[n] = wheelDriveSign[i];
+                        radii[n] = buggy_.frame.anchors[i].radius;
+                        inertias[n] = wheelAxialMom[i];
+                        ++n;
+                        cap = max(cap, wheelAxialMom[i] * maxWheelAngularAccel);
+                    }
+                }
+                float[] routePts;
+                routePts.length = route_.points.length * 2;
+                foreach (i, p; route_.points)
+                {
+                    routePts[i * 2] = p.x;
+                    routePts[i * 2 + 1] = -p.y;
+                }
+                px.setGpuRoute(routePts);
+                px.setGpuControl(controlCar_, slots[0 .. n], signs[0 .. n],
+                    steerSlot, throttle, buggy_.frame.motorPower,
+                    desiredX, desiredZ,
+                    60.0f, 10.0f, cap, 60.0f,
+                    wheelSlipRatio, wheelLaunchSurfaceSpeed, wheelSpinGain,
+                    maxWheelAngularAccel, radii[0 .. n], inertias[0 .. n]);
+            }
+        }
+        else
+        {
+            if (steerJoint_ !is null)
+            {
+                import physics_world.engine_physx : applySteerDrive;
+                applySteerDrive(steerJoint_);
+            }
         }
     }
 
