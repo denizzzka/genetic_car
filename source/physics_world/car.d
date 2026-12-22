@@ -598,7 +598,7 @@ final class BuggyPhysics
         import std.process : environment;
         import physics_world.engine_physx : PhysXWorld;
         if (environment.get("PX_GPU", null) is null
-            || environment.get("PX_GPU_CONTROL", "0") != "1")
+            || environment.get("PX_GPU_CONTROL", "1") == "0")
             return;
         if (cast(PhysXWorld) world !is null)
             gpuControl_ = true;
