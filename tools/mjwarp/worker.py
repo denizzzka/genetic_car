@@ -19,6 +19,7 @@ import mujoco_warp as mjw
 import numpy as np
 import warp as wp
 from mujoco_warp._src.math import rot_vec_quat
+from terrain import GRADIENTS_2D, terrain_height
 
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
@@ -243,27 +244,6 @@ def build_model(nrow, ncol, extent, nworld):
     return mjm, m, d
 
 
-@wp.func
-def height_at(x: float, y: float, hfield: wp.array1d[float],
-              nrow: int, ncol: int, extent: float) -> float:
-    fx = (x / extent + 0.5) * float(ncol - 1)
-    fy = (y / extent + 0.5) * float(nrow - 1)
-    if fx < 0.0 or fy < 0.0 or fx > float(ncol - 1) or fy > float(nrow - 1):
-        return 0.0
-    c0 = int(fx)
-    r0 = int(fy)
-    c1 = wp.min(c0 + 1, ncol - 1)
-    r1 = wp.min(r0 + 1, nrow - 1)
-    tx = fx - float(c0)
-    ty = fy - float(r0)
-    h00 = hfield[r0 * ncol + c0]
-    h01 = hfield[r0 * ncol + c1]
-    h10 = hfield[r1 * ncol + c0]
-    h11 = hfield[r1 * ncol + c1]
-    h = (h00 * (1.0 - tx) + h01 * tx) * (1.0 - ty) + (h10 * (1.0 - tx) + h11 * tx) * ty
-    return HFIELD_Z_OFFSET + HFIELD_Z_MIN + h * HFIELD_Z_RANGE
-
-
 def build_kernel():
     @wp.func
     def route_sample(focus: wp.vec2, route: wp.array2d[float],
@@ -299,13 +279,12 @@ def build_kernel():
 
     @wp.func
     def beam_failed(p: wp.vec3, s: wp.vec3, half: float, rad: float,
-                    q: wp.quat, root: wp.vec3, hfield: wp.array1d[float],
-                    nrow: int, ncol: int, extent: float) -> bool:
+                    q: wp.quat, root: wp.vec3, grads: wp.array1d[float]) -> bool:
         center = rot_vec_quat(p, q) + root
         e0 = rot_vec_quat(s * half, q) + center
         e1 = rot_vec_quat(s * -half, q) + center
-        g0 = height_at(e0.x, e0.y, hfield, nrow, ncol, extent)
-        g1 = height_at(e1.x, e1.y, hfield, nrow, ncol, extent)
+        g0 = terrain_height(e0.x, e0.y, grads)
+        g1 = terrain_height(e1.x, e1.y, grads)
         return (e0.z - rad < g0 - BEAM_GROUND_EPS) or (e1.z - rad < g1 - BEAM_GROUND_EPS)
 
     @wp.kernel(module="unique", enable_backward=False)
@@ -318,7 +297,7 @@ def build_kernel():
         xipos: wp.array2d[wp.vec3],
         xquat: wp.array2d[wp.quat],
         cvel: wp.array2d[wp.spatial_vector],
-        hfield: wp.array1d[float],
+        grads: wp.array1d[float],
         route: wp.array2d[float],
         p_axial: wp.array2d[float],
         p_radius: wp.array2d[float],
@@ -343,9 +322,6 @@ def build_kernel():
         m_done: wp.array1d[int],
         m_outcome: wp.array1d[int],
         m_step: wp.array1d[int],
-        nrow: int,
-        ncol: int,
-        extent: float,
         nroute: int,
         seconds: float,
         dt: float,
@@ -410,8 +386,7 @@ def build_kernel():
             bid = p_beam_body[w, bi]
             if beam_failed(p_beam_c[w, bi], p_beam_dir[w, bi],
                            p_beam_half[w, bi], p_beam_rad[w, bi],
-                           xquat[w, bid], xpos[w, bid],
-                           hfield, nrow, ncol, extent):
+                           xquat[w, bid], xpos[w, bid], grads):
                 m_done[w] = 1
                 m_outcome[w] = 4
                 return
@@ -427,7 +402,7 @@ def build_kernel():
             dof = D_SW + i if is_sw else D_FW + i
             bid = B_SW + i if is_sw else B_FW + i
             center = xpos[w, bid]
-            if center.z < height_at(center.x, center.y, hfield, nrow, ncol, extent) + WHEEL_BELOW:
+            if center.z < terrain_height(center.x, center.y, grads) + WHEEL_BELOW:
                 m_done[w] = 1
                 m_outcome[w] = 5
                 return
@@ -450,12 +425,12 @@ def build_kernel():
             qfrc_applied[w, dof] = t
 
             # Пружинный контакт с рельефом в GPU-ядре: CCD MuJoCo нестабилен на sm_61.
-            h = height_at(center.x, center.y, hfield, nrow, ncol, extent)
+            h = terrain_height(center.x, center.y, grads)
             eps = 0.05
-            hx = (height_at(center.x + eps, center.y, hfield, nrow, ncol, extent)
-                  - height_at(center.x - eps, center.y, hfield, nrow, ncol, extent)) / (2.0 * eps)
-            hy = (height_at(center.x, center.y + eps, hfield, nrow, ncol, extent)
-                  - height_at(center.x, center.y - eps, hfield, nrow, ncol, extent)) / (2.0 * eps)
+            hx = (terrain_height(center.x + eps, center.y, grads)
+                  - terrain_height(center.x - eps, center.y, grads)) / (2.0 * eps)
+            hy = (terrain_height(center.x, center.y + eps, grads)
+                  - terrain_height(center.x, center.y - eps, grads)) / (2.0 * eps)
             n = wp.normalize(wp.vec3(-hx, -hy, 1.0))
             pen = r - (center.z - h)
             if pen > 0.0:
@@ -737,6 +712,7 @@ class Session:
         self.nrow, self.ncol, self.extent = nrow, ncol, extent
         self.nroute = route.shape[0]
         self.route = wp.array(route, dtype=float)
+        self.grads = wp.array(GRADIENTS_2D, dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
         self.metrics = (
             wp.zeros(nworld, dtype=float),          # farthest
@@ -753,15 +729,15 @@ class Session:
         def control_cb(model, data):
             wp.launch(self.kernel, dim=(nworld,), inputs=[
                 data.qpos, data.qvel, data.qfrc_applied, data.xfrc_applied,
-                data.xpos, data.xipos, data.xquat, data.cvel, model.hfield_data,
-                self.route,
+                data.xpos, data.xipos, data.xquat, data.cvel,
+                self.grads, self.route,
                 *[self.params[k] for k in (
                     "p_axial", "p_radius", "p_drive_sign", "p_motor", "p_active",
                     "p_power", "p_can_drive", "p_steered", "p_beam_c",
                     "p_beam_dir", "p_beam_half", "p_beam_rad", "p_beam_body",
                     "p_wheel_sw", "p_axle")],
                 *self.metrics,
-                nrow, ncol, extent, self.nroute, seconds, DT,
+                self.nroute, seconds, DT,
             ])
 
         def reset_metrics():

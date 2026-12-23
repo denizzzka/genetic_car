@@ -34,13 +34,13 @@ enum uint mjMaxWheels = 6;
 uint mjHfieldRows()
 {
     import std.process : environment;
-    return environment.get("MJWARP_HFIELD_ROWS", "513").to!uint;
+    return environment.get("MJWARP_HFIELD_ROWS", "3").to!uint;
 }
 
 float mjHfieldExtent()
 {
     import std.process : environment;
-    return environment.get("MJWARP_HFIELD_EXTENT", "128.0").to!float;
+    return environment.get("MJWARP_HFIELD_EXTENT", "8.0").to!float;
 }
 
 /// Итог одного заезда из воркера, в том же смысле, что PhysicsResult.
@@ -554,11 +554,11 @@ MjLiveSnapshot mjLiveStep(uint nsteps)
     {
         const ubyte[16] v = raw[off .. off + 16];
         off += 16;
-        // Warp хранит quat как (x, y, z, w), dlib.Quaternionf - тот же порядок.
-        return Quaternionf(littleEndianToNative!float(v[0 .. 4]),
-            littleEndianToNative!float(v[4 .. 8]),
+        // d.xquat / d.geom_xquat отдают (w, x, y, z), dlib.Quaternionf - (x, y, z, w).
+        const float w = littleEndianToNative!float(v[0 .. 4]);
+        return Quaternionf(littleEndianToNative!float(v[4 .. 8]),
             littleEndianToNative!float(v[8 .. 12]),
-            littleEndianToNative!float(v[12 .. 16]));
+            littleEndianToNative!float(v[12 .. 16]), w);
     }
 
     MjLiveSnapshot s;
