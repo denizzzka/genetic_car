@@ -826,6 +826,9 @@ class BuggyScene: Scene
         liveWorld = acquireWorld();
         livePhysics = new BuggyPhysics(new Buggy(placedFrame(frame)),
             liveWorld, sharedTerrain());
+        import physics_world.engine_mjwarp : MjWarpWorld;
+        if (auto mj = cast(MjWarpWorld) liveWorld)
+            mj.configureLive(frame, sharedTerrain().config);
 
         // Заезд начинается со старта: окно маршрута возвращаем к началу,
         // иначе лента осталась бы у места, где закончил прошлый заезд.
@@ -944,6 +947,24 @@ class BuggyScene: Scene
     /// пропускала подшаги, на которых машина переворачивалась.
     private void checkLiveRun()
     {
+        import physics_world.engine_mjwarp : MjWarpWorld;
+        if (auto mj = cast(MjWarpWorld) liveWorld)
+        {
+            // Живой заезд шагает тем же GPU-ядром, что и headless: вердикт
+            // и политика откатов берутся из воркера, без локальных откатов D.
+            if (mj.liveDone)
+            {
+                liveRetry.reset();
+                liveHistory.clear();
+                liveFailed_ = true;
+                liveFailTime = 0.0;
+                markFailureParts();
+                writefln("live (mjwarp): заезд оборван (%s) - машина заморожена, ждём N",
+                    cast(string) mj.liveOutcome);
+            }
+            return;
+        }
+
         RunOutcome stepFailure = runFailure(livePhysics);
         if (stepFailure == RunOutcome.none && livePhysics.cabinTouchesGround())
             stepFailure = RunOutcome.cabinGround;

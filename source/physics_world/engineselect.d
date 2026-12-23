@@ -20,6 +20,7 @@ import physics_world.engine_box3d;
 import physics_world.engine_jolt;
 import physics_world.engine_newton;
 import physics_world.engine_physx;
+import physics_world.engine_mjwarp;
 
 /// Выбранный движок. Читается после `selectEngine`; до него — `jolt`: Jolt
 /// выбран движком по умолчанию.
@@ -142,7 +143,7 @@ PhysWorld createPhysWorld()
                 return new JoltPhysWorld();
             }
         case PhysicsEngine.mjwarp:
-            throw new Exception("mjwarp работает только в пакетном прогоне отбора");
+            return new MjWarpWorld();
     }
 }
 
