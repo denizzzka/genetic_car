@@ -474,9 +474,9 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     geom_size = np.zeros((nworld, ngeom, 3), dtype=np.float32)
     geom_friction = np.tile(mjm.geom_friction, (nworld, 1, 1)).astype(np.float32)
 
-    body_quat[:, :, 3] = 1.0
-    body_iquat[:, :, 3] = 1.0
-    geom_quat[:, :, 3] = 1.0
+    body_quat[:, :, 0] = 1.0
+    body_iquat[:, :, 0] = 1.0
+    geom_quat[:, :, 0] = 1.0
 
     p_axial = np.zeros((nworld, MAX_WHEELS), dtype=np.float32)
     p_radius = np.zeros((nworld, MAX_WHEELS), dtype=np.float32)
@@ -582,9 +582,9 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             ax = np.array(axle, dtype=np.float32)
             ax /= max(np.linalg.norm(ax), 1e-9)
             p_axle[w, i] = ax
-            q_axle = quat_xyzw(quat_from_z_to(ax))
+            q_axle = quat_from_z_to(ax)
             body_pos[w, bid] = wpos - parent
-            body_quat[w, bid] = (0.0, 0.0, 0.0, 1.0)
+            body_quat[w, bid] = (1.0, 0.0, 0.0, 0.0)
             body_iquat[w, bid] = q_axle
             geom_quat[w, G_SW + i if is_sw else G_FW + i] = q_axle
             body_mass[w, bid] = wm

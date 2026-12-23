@@ -38,6 +38,7 @@ private struct HeadlessOptions
     string loadBuggyPath;
     string loadRunPath;
     string dumpFramePath;
+    string dumpJoltPath;
 }
 
 private HeadlessOptions parseHeadless(string[] args)
@@ -87,6 +88,10 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-dump-frame", "--dump-frame":
                 if (i + 1 < args.length)
                     opt.dumpFramePath = args[++i];
+                break;
+            case "-dump-jolt", "--dump-jolt":
+                if (i + 1 < args.length)
+                    opt.dumpJoltPath = args[++i];
                 break;
             default:
                 break;
@@ -478,6 +483,54 @@ void main(string[] args)
         bp.steerJoint.targetYaw = 8.0f;
         bp.settle(1.0 / 60.0, 360);
         writefln("DIAG steered yaw=%.4f (limit=%.4f)", bp.steerYaw, steerLimitRad);
+        return;
+    }
+    if (early.dumpJoltPath.length)
+    {
+        import genetics.growth : develop;
+        import genetics.initial_data : startChromosome;
+        import physics_world.engineselect : defaultEngine, PhysicsEngine;
+        import physics_world.physics : placedFrame;
+        import std.algorithm : min;
+        import std.math : PI;
+        import std.stdio : File;
+
+        defaultEngine(PhysicsEngine.jolt);
+        const grown = develop(startChromosome());
+        enforce(!grown.isNull, "основатель не вырастает в каркас");
+        auto p = new BuggyPhysics(new Buggy(placedFrame(grown.get)));
+        scope (exit) p.dispose();
+        auto f = File(early.dumpJoltPath, "w");
+        f.writeln("t x y z qw qx qy qz steer dist wy wz minBeamZ fail");
+        const double dt = 1.0 / p.updateRate;
+        foreach (step; 0 .. 600)
+        {
+            p.step(dt, 1.0f);
+            if (step % 20 == 0 || p.routeArc > 0.0f && step % 20 == 0)
+            {
+                const vec3 m = p.masterBody.worldPosition;
+                const auto q = p.masterBody.worldRotation;
+                const auto ws = p.wheelStates();
+                float wy = 0.0f, wz = 0.0f;
+                foreach (s; ws)
+                {
+                    wy += s.position.y;
+                    wz += s.position.z;
+                }
+                if (ws.length)
+                {
+                    wy /= ws.length;
+                    wz /= ws.length;
+                }
+                float minBz = 1e9f;
+                foreach (s; p.beamStates())
+                    minBz = min(minBz, s.position.z);
+                f.writefln("%.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %s",
+                    p.time, m.x, m.y, m.z, q.w, q.x, q.y, q.z,
+                    p.steerYaw, p.routeArc, wy, wz, minBz,
+                    cast(string) runFailure(p));
+            }
+        }
         return;
     }
     if (args.canFind("-headless") || args.canFind("--headless"))
