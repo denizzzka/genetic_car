@@ -910,10 +910,8 @@ class Session:
             # или развалился (балка/колесо под землёй) - счёт 0.
             if dist >= 16.0 and out_code not in (4, 5):
                 corridor = 1.0 / (1.0 + max(0.0, float(lat[w]) - 2.0) * 0.1)
-                v_norm = (dist / max(rt, 1.0)) / PHYSICS_NOMINAL_SPEED
                 score = min(PHYSICS_SPEED_CAP,
-                            (dist / (PHYSICS_NOMINAL_SPEED * seconds)) * corridor
-                            / (1.0 + v_norm * v_norm))
+                            (dist / (PHYSICS_NOMINAL_SPEED * rt)) * corridor)
             scores.append(score)
             out += struct.pack("<fddIIII", score, dist, rt,
                                worlds[w]["nwheels"], worlds[w]["nbeams"],
