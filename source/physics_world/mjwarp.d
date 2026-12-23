@@ -387,6 +387,8 @@ private final class MjWarpServer
     void command(string cmd)
     {
         import std.string : strip;
+        synchronized (serverLock_)
+        {
         toWorker.writeEnd.writeln(cmd);
         toWorker.writeEnd.flush();
         bool ok = false;
@@ -405,6 +407,7 @@ private final class MjWarpServer
         catch (Exception)
         {}
         enforce(ok, "воркер MJWarp закрыл канал без ответа");
+        }
     }
 
     ~this()
@@ -421,8 +424,16 @@ private final class MjWarpServer
 }
 
 private __gshared MjWarpServer server_;
+private __gshared Object serverLock_ = new Object();
 
 private void ensureServer(const Buggy sample, double seconds,
+    const TerrainConfig tcfg, string workDir)
+{
+    synchronized (serverLock_)
+    ensureServerImpl(sample, seconds, tcfg, workDir);
+}
+
+private void ensureServerImpl(const Buggy sample, double seconds,
     const TerrainConfig tcfg, string workDir)
 {
     import std.file : mkdirRecurse;
@@ -442,6 +453,13 @@ private void ensureServer(const Buggy sample, double seconds,
 /// Запустить пакет на GPU-воркере; воркер живёт до выхода процесса D.
 MjRunResult[] runMjWarpBatch(const Buggy[] buggies, double seconds,
     const TerrainConfig tcfg, string workDir = "/var/tmp/opencode")
+{
+    synchronized (serverLock_)
+        return runMjWarpBatchImpl(buggies, seconds, tcfg, workDir);
+}
+
+private MjRunResult[] runMjWarpBatchImpl(const Buggy[] buggies, double seconds,
+    const TerrainConfig tcfg, string workDir)
 {
     enforce(buggies.length > 0, "пустой MJWarp-пакет");
     ensureServer(buggies[0], seconds, tcfg, workDir);
@@ -481,14 +499,19 @@ struct MjLiveSnapshot
 void mjLiveInit(const Buggy buggy, const TerrainConfig tcfg,
     double seconds = 5.0, string workDir = "/var/tmp/opencode")
 {
-    ensureServer(buggy, seconds, tcfg, workDir);
+    synchronized (serverLock_)
+    {
+    ensureServerImpl(buggy, seconds, tcfg, workDir);
     writeMjWarpBatch(server_.inPath, [buggy], server_.seconds, tcfg);
     server_.command("LIVE_INIT");
+    }
 }
 
 /// Продвинуть живой заезд на `nsteps` тактов 120 Гц и вернуть снимок.
 MjLiveSnapshot mjLiveStep(uint nsteps)
 {
+    synchronized (serverLock_)
+    {
     enforce(server_ !is null, "mjwarp live не инициализирован");
     server_.command("LIVE_STEP " ~ nsteps.to!string);
     const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
@@ -508,11 +531,11 @@ MjLiveSnapshot mjLiveStep(uint nsteps)
     {
         const ubyte[16] v = raw[off .. off + 16];
         off += 16;
-        // d.xquat / d.geom_xquat отдают (w, x, y, z), dlib.Quaternionf - (x, y, z, w).
-        const float w = littleEndianToNative!float(v[0 .. 4]);
-        return Quaternionf(littleEndianToNative!float(v[4 .. 8]),
+        // Warp хранит quat как (x, y, z, w), dlib.Quaternionf - тот же порядок.
+        return Quaternionf(littleEndianToNative!float(v[0 .. 4]),
+            littleEndianToNative!float(v[4 .. 8]),
             littleEndianToNative!float(v[8 .. 12]),
-            littleEndianToNative!float(v[12 .. 16]), w);
+            littleEndianToNative!float(v[12 .. 16]));
     }
 
     MjLiveSnapshot s;
@@ -539,4 +562,5 @@ MjLiveSnapshot mjLiveStep(uint nsteps)
     s.done = cast(bool) littleEndianToNative!float(m[16 .. 20]);
     s.outcome = cast(uint) littleEndianToNative!float(m[20 .. 24]);
     return s;
+    }
 }

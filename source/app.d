@@ -486,6 +486,27 @@ void main(string[] args)
         return;
     }
 
+    // MJWarp поднимает Python + JIT ~5 с: греем воркер в фоне, пока
+    // вьюер показывает галерею, чтобы V стартовал сразу.
+    import core.thread : Thread;
+    import physics_world.engineselect : selectedEngine, PhysicsEngine;
+    if (selectedEngine == PhysicsEngine.mjwarp)
+    {
+        auto warm = new Thread({
+            import genetics.growth : develop;
+            import genetics.initial_data : startChromosome;
+            import physics_world : Buggy, placedFrame;
+            import physics_world.mjwarp : mjLiveInit;
+            import physics_world.terrain : sharedTerrain;
+            const grown = develop(startChromosome());
+            if (!grown.isNull)
+                mjLiveInit(new Buggy(placedFrame(grown.get)),
+                    sharedTerrain().config);
+        });
+        warm.isDaemon = true;
+        warm.start();
+    }
+
     MyGame game = New!MyGame(1280, 720, false, "Genetic Car - Frame Viewer", args);
     game.run();
     Delete(game);
