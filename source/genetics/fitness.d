@@ -299,7 +299,7 @@ private RunOutcome frameCabinContact(const Frame f)
 
 enum double physicsSimSeconds = 120.0; ///< окно заезда, 2 минуты
 enum float physicsNominalSpeed = 4.0f;    ///< м/с фитнеса — дистанция-норма
-enum float physicsSpeedCap = 2.0f;        ///< потолок бонуса за скорость доезда
+enum float physicsSpeedCap = 2.0f;        ///< потолок счёта
 
 struct PhysicsResult
 {
@@ -522,13 +522,16 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     return r;
 }
 
-/// Счёт заезда: средний темп продвижения по дуге (в долях номинала),
-/// ослабленный мягким штрафом за съезд с коридора.
+/// Счёт заезда: пройденная дуга с квадратичным штрафом за скорость
+/// и мягким штрафом за съезд с коридора. Максимум при v_avg ≈ номиналу.
 float finishScore(double farthest, double seconds, double reachTime,
     float lateral)
 {
-    const double speedRatio = farthest / (physicsNominalSpeed * reachTime);
-    return clamp(cast(float)(speedRatio * corridorFactor(lateral)),
+    const double avgSpeed = farthest / max(reachTime, 1.0);
+    const double vNorm = avgSpeed / physicsNominalSpeed;
+    const double ratio = farthest / (physicsNominalSpeed * seconds);
+    return clamp(cast(float)(ratio * corridorFactor(lateral)
+            / (1.0 + vNorm * vNorm)),
         0.0f, physicsSpeedCap);
 }
 
@@ -546,14 +549,14 @@ unittest
 
 unittest
 {
-    // finishScore: темп продвижения по дуге и штраф за съезд влияют на счёт
-    // мультипликативно; быстрее — выше, вне коридора — слабее.
+    // finishScore: дистанция важна, но квадратичный штраф гасит пользу от
+    // раннего доезда; вне коридора счёт падает.
     const float eps = 1e-5f;
-    assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f) - 1.0f) < eps);
-    assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f) - 0.5f) < eps);
-    assert(abs(finishScore(6.0, 3.0, 1.5, 0.0f) - 1.0f) < eps);
-    assert(abs(finishScore(12.0, 3.0, 1.5, 0.0f) - physicsSpeedCap) < eps);
-    assert(abs(finishScore(24.0, 3.0, 1.5, 0.0f) - physicsSpeedCap) < eps);
+    assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f) - 0.5) < eps);
+    assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f) - 0.4) < eps);
+    assert(abs(finishScore(24.0, 3.0, 3.0, 0.0f) - 0.4) < eps);
+    assert(finishScore(6.0, 3.0, 1.5, 0.0f) < finishScore(6.0, 3.0, 3.0, 0.0f));
+    assert(finishScore(12.0, 3.0, 1.5, 0.0f) < finishScore(12.0, 3.0, 3.0, 0.0f));
     assert(abs(finishScore(0.0, 3.0, 3.0, 0.0f) - 0.0f) < eps);
     assert(finishScore(12.0, 3.0, 3.0, 100.0f) < 0.01f);
 }
