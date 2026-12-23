@@ -300,12 +300,29 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
         }
     }
 
-    // Рельеф: одна общая сетка на все миры, та же аналитическая поверхность.
-    const uint gridRows = mjHfieldRows();
+    b ~= staticTail(seconds, tcfg);
+    write(path, b);
+}
+
+/// Хвост пакета (хfield, маршрут, сетка высот) не меняется между поколениями.
+private __gshared ubyte[] cachedTail_;
+private __gshared double cachedTailSeconds_ = -1.0;
+private __gshared int cachedTailSeed_ = int.min;
+
+private ubyte[] staticTail(double seconds, const TerrainConfig tcfg)
+{
+    if (cachedTail_.length != 0 && cachedTailSeconds_ == seconds
+        && cachedTailSeed_ == tcfg.seed)
+        return cachedTail_;
+
+    ubyte[] b;
+    b.reserve(1024 * 1024);
+    // Формальный хfield для MuJoCo: все его геомы с contype=0.
+    const uint rows = mjHfieldRows();
     const float extent = mjHfieldExtent();
-    const float cell = extent / (gridRows - 1);
-    foreach (row; 0 .. gridRows)
-        foreach (col; 0 .. gridRows)
+    const float cell = extent / (rows - 1);
+    foreach (row; 0 .. rows)
+        foreach (col; 0 .. rows)
         {
             const Vector3f p = origin
                 + frameForward * (cast(float) row * cell - 0.5f * extent)
@@ -330,7 +347,10 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
     const float gridStep = 2.0f * gridExtent / (cacheRows - 1);
     writeTerrainGrid(b, tcfg, Vector3f(0.0f, 0.0f, 0.0f), cacheRows, gridStep);
 
-    write(path, b);
+    cachedTail_ = b;
+    cachedTailSeconds_ = seconds;
+    cachedTailSeed_ = tcfg.seed;
+    return cachedTail_;
 }
 
 /// Записать сетку аналитических высот вокруг `center` (ряд → +Y, столбец → +X).

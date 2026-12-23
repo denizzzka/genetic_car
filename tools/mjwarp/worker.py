@@ -774,6 +774,7 @@ class Session:
         self.grid_meta = wp.array([grid_ox, grid_oy, 1.0 / grid_cell,
                                    float(grid.shape[0])], dtype=float)
         self.snapshots = {}
+        self.grid_sig = None
         self.throttle_arr = wp.array([1.0], dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
         self.metrics = (
@@ -834,9 +835,13 @@ class Session:
         self.params = fill_model(self.mjm, self.m, self.d, self.nworld,
                                  worlds, hfield, nrow, ncol, extent,
                                  params=self.params)
-        self.grid.assign(grid.reshape(-1))
-        self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
-                               float(grid.shape[0])])
+        sig = (grid.shape, float(grid_ox), float(grid_oy),
+               float(grid_cell), float(grid[0, 0]), float(grid[-1, -1]))
+        if sig != self.grid_sig:
+            self.grid.assign(grid.reshape(-1))
+            self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                                   float(grid.shape[0])])
+            self.grid_sig = sig
         self.reset_metrics()
         t0 = time.perf_counter()
         wp.capture_launch(self.graph)
@@ -880,9 +885,13 @@ class Session:
         self.params = fill_model(self.mjm, self.m, self.d, self.nworld,
                                  worlds, hfield, nrow, ncol, extent,
                                  params=self.params)
-        self.grid.assign(grid.reshape(-1))
-        self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
-                               float(grid.shape[0])])
+        sig = (grid.shape, float(grid_ox), float(grid_oy),
+               float(grid_cell), float(grid[0, 0]), float(grid[-1, -1]))
+        if sig != self.grid_sig:
+            self.grid.assign(grid.reshape(-1))
+            self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                                   float(grid.shape[0])])
+            self.grid_sig = sig
         self.d.qvel.zero_()
         self.d.qacc.zero_()
         self.d.qfrc_applied.zero_()
@@ -900,6 +909,8 @@ class Session:
         grid = np.frombuffer(b, dtype="<f4", count=n * n, offset=16)
         self.grid.assign(grid)
         self.grid_meta.assign([ox, oy, 1.0 / cell, float(n)])
+        self.grid_sig = (grid.shape, float(ox), float(oy), float(cell),
+                         float(grid[0]), float(grid[-1]))
         wp.synchronize()
 
     def live_save(self):
