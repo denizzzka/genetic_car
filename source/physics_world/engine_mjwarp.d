@@ -119,7 +119,6 @@ final class MjWarpWorld : PhysWorld
     private ContactPair[] emptyContacts_;
     private double simTime_;
     private bool steerRelCaptured_;
-    private Vector3f steerRelPos_;
     private Quaternionf steerRelRot_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
@@ -158,8 +157,8 @@ final class MjWarpWorld : PhysWorld
         Quaternionf wheelAxisFix =
             Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
 
-        // Поворот рычага в осях каркаса фиксирован при сборке: сохраняем его
-        // один раз до первого снимка и несём вместе с рамой.
+        // Поворот вилки в D отличается от поворота тела вилки в MuJoCo
+        // фиксированной поправкой сборки: сохраняем её до первого снимка.
         if (!steerRelCaptured_)
         {
             MjWarpBody frameBody, steerBody;
@@ -174,10 +173,10 @@ final class MjWarpWorld : PhysWorld
                         break;
                     }
                 }
+            Quaternionf gpuSteer = s.steerRot;
             if (frameBody !is null && steerBody !is null)
             {
-                steerRelPos_ = frameBody.rot_.conj.rotate(steerBody.pos_ - frameBody.pos_);
-                steerRelRot_ = frameBody.rot_.conj * steerBody.rot_;
+                steerRelRot_ = gpuSteer.conj * steerBody.rot_;
                 steerRelCaptured_ = true;
             }
         }
@@ -200,8 +199,9 @@ final class MjWarpWorld : PhysWorld
                 }
                 else if (masterIdx == 1 && steerRelCaptured_)
                 {
-                    b.pos_ = framePos + frameRot.rotate(steerRelPos_);
-                    b.rot_ = frameRot * steerRelRot_;
+                    Quaternionf gpuSteer = s.steerRot;
+                    b.pos_ = Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z);
+                    b.rot_ = gpuSteer * steerRelRot_;
                 }
                 masterIdx++;
             }

@@ -681,6 +681,7 @@ class BuggyScene: Scene
                     evolutionConfig);
                 batchIsPopulation_ = true;
             }
+            removeCar();
             startLiveCar();
         }
         else

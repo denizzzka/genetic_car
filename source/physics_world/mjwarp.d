@@ -31,9 +31,9 @@ import physics_world.terrain : TerrainConfig, terrainHeightAt;
 enum uint mjMagic = 0x42574A4D;  // "MJWB"
 enum uint mjMaxBeams = 64;
 enum uint mjMaxWheels = 6;
-enum uint mjHfieldRows = 193;
-enum uint mjHfieldCols = 193;
-enum float mjHfieldExtent = 48.0f;
+enum uint mjHfieldRows = 513;
+enum uint mjHfieldCols = 513;
+enum float mjHfieldExtent = 128.0f;
 
 /// Итог одного заезда из воркера, в том же смысле, что PhysicsResult.
 struct MjRunResult
