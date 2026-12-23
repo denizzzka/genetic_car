@@ -567,12 +567,13 @@ bool mjLiveRestore(const ubyte[] image)
 }
 
 /// Продвинуть живой заезд на `nsteps` тактов 120 Гц и вернуть снимок.
-MjLiveSnapshot mjLiveStep(uint nsteps)
+MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
 {
     synchronized (serverLock_)
     {
     enforce(server_ !is null, "mjwarp live не инициализирован");
-    server_.command("LIVE_STEP " ~ nsteps.to!string);
+    import std.format : format;
+    server_.command("LIVE_STEP %d %.6f".format(nsteps, throttle));
     const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
     enforce(raw.length == 368, "неверный размер снимка MJWarp live");
     size_t off = 0;

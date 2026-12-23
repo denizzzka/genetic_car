@@ -118,6 +118,7 @@ final class MjWarpWorld : PhysWorld
     private MjWarpBody[] bodies_;
     private ContactPair[] emptyContacts_;
     private double simTime_;
+    private float throttle_ = 1.0f;
     private bool relCaptured_;
     private Vector3f frameRelPos_;
     private Quaternionf frameRelRot_;
@@ -131,6 +132,7 @@ final class MjWarpWorld : PhysWorld
         cfg_ = cfg;
         initialized_ = false;
         simTime_ = 0.0;
+        throttle_ = 1.0f;
         relCaptured_ = false;
     }
 
@@ -142,6 +144,9 @@ final class MjWarpWorld : PhysWorld
     }
     double liveTime() @property const { return simTime_; }
     double liveProgress() @property const { return initialized_ ? snap_.farthest : 0.0; }
+
+    /// Газ живого заезда: в обычном режиме 1.0, во время отката - из политики D.
+    void liveThrottle(float value) @property { throttle_ = value; }
 
     private void ensureInit()
     {
@@ -233,14 +238,14 @@ final class MjWarpWorld : PhysWorld
     void step(double dt)
     {
         ensureInit();
-        applySnapshot(mjLiveStep(1));
+        applySnapshot(mjLiveStep(1, throttle_));
         simTime_ += dt;
     }
 
     void stepBatch(double dt, uint count)
     {
         ensureInit();
-        applySnapshot(mjLiveStep(count));
+        applySnapshot(mjLiveStep(count, throttle_));
         simTime_ += dt * count;
     }
 
@@ -352,6 +357,7 @@ final class MjWarpWorld : PhysWorld
         bodies_ = null;
         initialized_ = false;
         simTime_ = 0.0;
+        throttle_ = 1.0f;
         relCaptured_ = false;
     }
 

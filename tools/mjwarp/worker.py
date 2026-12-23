@@ -37,6 +37,7 @@ TIRE_ROLL_DAMPING = 0.2
 STEER_DAMPING = 10.0
 BASE_THROTTLE = 0.7
 WHEEL_SPIN_GAIN = 100.0
+THROTTLE_RAMP_SECONDS = 1.0
 MAX_WHEEL_ANG_ACCEL = 3000.0
 WHEEL_SPIN_MARGIN = 0.75
 WHEEL_SLIP_RATIO = 0.15
@@ -58,7 +59,7 @@ LOOKAHEAD_PER_SPEED = 0.15
 CONTACT_K = 40000.0
 CONTACT_D = 800.0
 FRICTION_MU = 0.7
-FRICTION_K_LONG = float(os.environ.get("MJWARP_FRIC_LONG", "14.0"))
+FRICTION_K_LONG = 36.0
 FRICTION_K_LAT = 5000.0
 # Предел момента привод/антипробуксовки, рад/с² (совпадает с PGS-моделью).
 MJ_MAX_WHEEL_ANG_ACCEL = 3000.0
@@ -358,6 +359,7 @@ def build_kernel():
         nroute: int,
         seconds: float,
         dt: float,
+        live_throttle: wp.array1d[float],
     ):
         w = wp.tid()
         for dof in range(19):
@@ -439,7 +441,9 @@ def build_kernel():
                 m_outcome[w] = 4
                 return
 
-        throttle = 1.0
+        launch = wp.clamp(t / THROTTLE_RAMP_SECONDS, 0.0, 1.0)
+        thr = live_throttle[0]
+        throttle = thr * launch if thr > 0.0 else thr
         ground_speed = wp.abs(qvel[w, 1])
         allowed_surface = wp.max(ground_speed * (1.0 + WHEEL_SLIP_RATIO),
                                  WHEEL_LAUNCH_SURFACE_SPEED)
@@ -736,6 +740,7 @@ class Session:
         self.route = wp.array(route, dtype=float)
         self.grads = wp.array(GRADIENTS_2D, dtype=float)
         self.snapshots = {}
+        self.throttle_arr = wp.array([1.0], dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
         self.metrics = (
             wp.zeros(nworld, dtype=float),          # farthest
@@ -760,7 +765,7 @@ class Session:
                     "p_beam_dir", "p_beam_half", "p_beam_rad", "p_beam_body",
                     "p_wheel_sw", "p_axle")],
                 *self.metrics,
-                self.nroute, seconds, DT,
+                self.nroute, seconds, DT, self.throttle_arr,
             ])
 
         def reset_metrics():
@@ -787,6 +792,7 @@ class Session:
         n_req, seconds, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
+        self.throttle_arr.fill_(1.0)
         if n_req < self.nworld:
             pad = dict(worlds[-1])
             pad["can_drive"] = 0
@@ -845,6 +851,7 @@ class Session:
         if hasattr(self.d, "qacc_warmstart"):
             self.d.qacc_warmstart.zero_()
         self.snapshots.clear()
+        self.throttle_arr.fill_(1.0)
         self.reset_metrics()
 
     def live_save(self):
@@ -953,7 +960,10 @@ def main():
             elif cmd == "LIVE_INIT":
                 session.live_init(in_path)
             elif cmd.startswith("LIVE_STEP "):
-                session.live_step(int(cmd.split()[1]), out_path)
+                parts = cmd.split()
+                if len(parts) > 2:
+                    session.throttle_arr.fill_(float(parts[2]))
+                session.live_step(int(parts[1]), out_path)
             elif cmd == "LIVE_SAVE":
                 print("MJWARP_OK", session.live_save(), flush=True)
                 continue

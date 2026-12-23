@@ -921,6 +921,9 @@ class BuggyScene: Scene
         {
             liveTimeDebt -= step;
             const float throttle = liveRetry.throttle(livePhysics.time);
+            import physics_world.engine_mjwarp : MjWarpWorld;
+            if (auto mj = cast(MjWarpWorld) liveWorld)
+                mj.liveThrottle = throttle;
             import physics_world.engineselect: simLock;
             if (auto lk = simLock)
                 synchronized (lk)
@@ -1070,12 +1073,16 @@ class BuggyScene: Scene
         }
         else
         {
-            // На месте и раскачка: состояние не трогаем, окно действия
-            // отсчитывается от текущего времени.
+            // На месте и раскачка: для GPU-воркера возвращаем последнее
+            // здоровое состояние, иначе он так и остаётся в сходе.
+            import physics_world.engine_mjwarp : MjWarpWorld;
+            if (auto mj = cast(MjWarpWorld) liveWorld)
+                mj.restoreSnapshot(null);
             liveHistory.truncateAfter(livePhysics.time);
         }
         liveRetry.noteRestore(livePhysics.time);
-        liveTimeDebt = 0.0;
+        if (liveRetry.attempts != attemptsBefore)
+            liveTimeDebt = 0.0;
         liveFailed_ = false;
         liveFailTime = 0.0;
         liveNoBlink_.length = 0;
