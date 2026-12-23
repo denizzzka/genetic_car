@@ -20,11 +20,6 @@ import numpy as np
 import warp as wp
 from mujoco_warp._src.math import rot_vec_quat
 
-try:
-    import fused
-except ImportError:
-    from tools.mjwarp import fused
-
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
 MAX_WHEELS = 6
@@ -85,6 +80,11 @@ G_FW = G_SW + MAX_WHEELS
 Q_STEER = 7
 Q_SW = 8
 Q_FW = 8 + MAX_WHEELS
+
+try:
+    import fused
+except ImportError:
+    from tools.mjwarp import fused
 
 # Hfield хранит нормализованные высоты; сдвиг вниз позволяетдержать z_min > 0.
 HFIELD_Z_OFFSET = -25.0

@@ -301,12 +301,21 @@ def fused_step(
                                             wheel_pos[w, i, 1],
                                             wheel_pos[w, i, 2]))
             fsum += wp.vec2(ci.x, ci.y)
+    q_steer_0 = qaxis(qrot(q, wp.vec3(0.0, 0.0, 1.0)), qpos[w, worker.Q_STEER])
+    q_front_0 = qmul(q_steer_0, q)
     for bi in range(worker.MAX_BEAMS + worker.MAX_STEER_BEAMS):
         if p_beam_rad[w, bi] <= 0.0:
             continue
         bid = p_beam_body[w, bi]
-        if beam_failed(wp.vec3(p_beam_c[w, bi, 0], p_beam_c[w, bi, 1],
-                               p_beam_c[w, bi, 2]),
+        lc = wp.vec3(p_beam_c[w, bi, 0], p_beam_c[w, bi, 1], p_beam_c[w, bi, 2])
+        if bid == worker.B_STEER:
+            rel = wp.vec3(lc.x - piv.x, lc.y - piv.y, lc.z - piv.z)
+            xpos[w, bid] = pivot_w_est + qrot(q_steer_0, qrot(q, rel))
+            xquat[w, bid] = q_front_0
+        else:
+            xpos[w, bid] = root + qrot(q, lc)
+            xquat[w, bid] = q
+        if beam_failed(lc,
                        wp.vec3(p_beam_dir[w, bi, 0], p_beam_dir[w, bi, 1],
                                p_beam_dir[w, bi, 2]),
                        p_beam_half[w, bi], p_beam_rad[w, bi],
@@ -411,6 +420,10 @@ def fused_step(
 
             # Пружинный контакт с кэшем высот.
             h = height_sample(center.x, center.y, grid, grid_meta)
+            if center.z < h + WHEEL_BELOW:
+                m_done[w] = 1
+                m_outcome[w] = 5
+                return
             eps = 0.05
             hx = (height_sample(center.x + eps, center.y, grid, grid_meta)
                   - height_sample(center.x - eps, center.y, grid, grid_meta)) / (2.0 * eps)
@@ -619,7 +632,9 @@ def make_state(nworld, worlds, route, grid, grid_cell, grid_ox, grid_oy,
         for i, (cx, cy, cz, dx, dy, dz, rad, hl) in enumerate(world["beams"]):
             if rad < 1e-3 or i >= beam_c.shape[1]:
                 continue
-            beam_c[w, i] = (cx, cy, cz)
+            owner_origin = np.array(world["steer_pivot"], dtype=np.float32) \
+                if cy < -0.9 and i >= worker.MAX_BEAMS else place
+            beam_c[w, i] = np.array((cx, cy, cz), dtype=np.float32) - owner_origin
             beam_dir[w, i] = (dx, dy, dz)
             beam_half[w, i] = hl
             beam_rad[w, i] = rad
