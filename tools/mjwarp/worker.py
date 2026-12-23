@@ -19,10 +19,6 @@ import mujoco_warp as mjw
 import numpy as np
 import warp as wp
 from mujoco_warp._src.math import rot_vec_quat
-try:
-    from terrain import GRADIENTS_2D, terrain_height
-except ImportError:
-    from tools.mjwarp.terrain import GRADIENTS_2D, terrain_height
 
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
@@ -153,7 +149,15 @@ def load_batch(path):
     nroute = u32()
     route = np.array(struct.unpack_from("<" + "f" * (2 * nroute), b, off),
                      dtype=np.float32).reshape(nroute, 2)
-    return nworld, seconds, nrow, ncol, extent, worlds, hfield, route
+    off += 8 * nroute
+    grid_rows = u32()
+    grid_cell = f32()
+    grid_ox = f32()
+    grid_oy = f32()
+    grid = np.frombuffer(b, dtype="<f4", count=grid_rows * grid_rows,
+                         offset=off).reshape(grid_rows, grid_rows)
+    return (nworld, seconds, nrow, ncol, extent, worlds, hfield, route,
+            grid, grid_cell, grid_ox, grid_oy)
 
 
 def quat_xyzw(q_wxyz):
@@ -252,6 +256,30 @@ def build_model(nrow, ncol, extent, nworld):
 
 def build_kernel():
     @wp.func
+    def height_sample(x: float, y: float, grid: wp.array1d[float],
+                      meta: wp.array1d[float]) -> float:
+        ox = meta[0]
+        oy = meta[1]
+        inv = meta[2]
+        n = meta[3]
+        fx = (x - ox) * inv
+        fy = (y - oy) * inv
+        fx = wp.clamp(fx, 0.0, n - 1.001)
+        fy = wp.clamp(fy, 0.0, n - 1.001)
+        c0 = int(fx)
+        r0 = int(fy)
+        tx = fx - float(c0)
+        ty = fy - float(r0)
+        i0 = r0 * int(n) + c0
+        i1 = i0 + int(n)
+        h00 = grid[i0]
+        h01 = grid[i0 + 1]
+        h10 = grid[i1]
+        h11 = grid[i1 + 1]
+        return (h00 * (1.0 - tx) + h01 * tx) * (1.0 - ty) \
+            + (h10 * (1.0 - tx) + h11 * tx) * ty
+
+    @wp.func
     def route_sample(focus: wp.vec2, route: wp.array2d[float],
                      nroute: int, lookahead: float) -> wp.vec4:
         best_d2 = float(1e30)
@@ -285,24 +313,26 @@ def build_kernel():
 
     @wp.func
     def beam_failed(p: wp.vec3, s: wp.vec3, half: float, rad: float,
-                    q: wp.quat, root: wp.vec3, grads: wp.array1d[float]) -> bool:
+                    q: wp.quat, root: wp.vec3, grid: wp.array1d[float],
+                    meta: wp.array1d[float]) -> bool:
         center = rot_vec_quat(p, q) + root
         e0 = rot_vec_quat(s * half, q) + center
         e1 = rot_vec_quat(s * -half, q) + center
-        g0 = terrain_height(e0.x, e0.y, grads)
-        g1 = terrain_height(e1.x, e1.y, grads)
+        g0 = height_sample(e0.x, e0.y, grid, meta)
+        g1 = height_sample(e1.x, e1.y, grid, meta)
         return (e0.z - rad < g0 - BEAM_GROUND_EPS) or (e1.z - rad < g1 - BEAM_GROUND_EPS)
 
     @wp.func
     def wheel_contact(center: wp.vec3, ipos: wp.vec3, root: wp.vec3,
                       lin: wp.vec3, ang: wp.vec3, spin: float, r: float,
-                      axle: wp.vec3, grads: wp.array1d[float]) -> wp.spatial_vector:
-        h = terrain_height(center.x, center.y, grads)
+                      axle: wp.vec3, grid: wp.array1d[float],
+                      meta: wp.array1d[float]) -> wp.spatial_vector:
+        h = height_sample(center.x, center.y, grid, meta)
         eps = 0.05
-        hx = (terrain_height(center.x + eps, center.y, grads)
-              - terrain_height(center.x - eps, center.y, grads)) / (2.0 * eps)
-        hy = (terrain_height(center.x, center.y + eps, grads)
-              - terrain_height(center.x, center.y - eps, grads)) / (2.0 * eps)
+        hx = (height_sample(center.x + eps, center.y, grid, meta)
+              - height_sample(center.x - eps, center.y, grid, meta)) / (2.0 * eps)
+        hy = (height_sample(center.x, center.y + eps, grid, meta)
+              - height_sample(center.x, center.y - eps, grid, meta)) / (2.0 * eps)
         n = wp.normalize(wp.vec3(-hx, -hy, 1.0))
         pen = r - (center.z - h)
         if pen <= 0.0:
@@ -331,7 +361,8 @@ def build_kernel():
         xipos: wp.array2d[wp.vec3],
         xquat: wp.array2d[wp.quat],
         cvel: wp.array2d[wp.spatial_vector],
-        grads: wp.array1d[float],
+        grid: wp.array1d[float],
+        grid_meta: wp.array1d[float],
         route: wp.array2d[float],
         p_axial: wp.array2d[float],
         p_radius: wp.array2d[float],
@@ -381,7 +412,8 @@ def build_kernel():
                 parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
                 axle = rot_vec_quat(p_axle[w, i], parent_q)
                 xfrc_applied[w, bid] = wheel_contact(xpos[w, bid], xipos[w, bid],
-                    root_f, lin, ang, qvel[w, dof], p_radius[w, i], axle, grads)
+                    root_f, lin, ang, qvel[w, dof], p_radius[w, i], axle,
+                    grid, grid_meta)
             return
 
         step = m_step[w]
@@ -436,7 +468,7 @@ def build_kernel():
             bid = p_beam_body[w, bi]
             if beam_failed(p_beam_c[w, bi], p_beam_dir[w, bi],
                            p_beam_half[w, bi], p_beam_rad[w, bi],
-                           xquat[w, bid], xpos[w, bid], grads):
+                           xquat[w, bid], xpos[w, bid], grid, grid_meta):
                 m_done[w] = 1
                 m_outcome[w] = 4
                 return
@@ -454,7 +486,7 @@ def build_kernel():
             dof = D_SW + i if is_sw else D_FW + i
             bid = B_SW + i if is_sw else B_FW + i
             center = xpos[w, bid]
-            if center.z < terrain_height(center.x, center.y, grads) + WHEEL_BELOW:
+            if center.z < height_sample(center.x, center.y, grid, grid_meta) + WHEEL_BELOW:
                 m_done[w] = 1
                 m_outcome[w] = 5
                 return
@@ -482,7 +514,7 @@ def build_kernel():
             parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
             axle = rot_vec_quat(p_axle[w, i], parent_q)
             xfrc_applied[w, bid] = wheel_contact(center, xipos[w, bid], root,
-                lin, ang, spin, r, axle, grads)
+                lin, ang, spin, r, axle, grid, grid_meta)
 
         if p_steered[w] == 1 and n_active > 0:
             lookahead = LOOKAHEAD_BASE + ground_speed * LOOKAHEAD_PER_SPEED
@@ -731,14 +763,16 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
 
 class Session:
     def __init__(self, nworld, seconds, nrow, ncol, extent, worlds, hfield,
-                 route):
+                 route, grid, grid_cell, grid_ox, grid_oy):
         self.nworld = nworld
         self.seconds = seconds
         self.nsteps = int(round(seconds / DT))
         self.nrow, self.ncol, self.extent = nrow, ncol, extent
         self.nroute = route.shape[0]
         self.route = wp.array(route, dtype=float)
-        self.grads = wp.array(GRADIENTS_2D, dtype=float)
+        self.grid = wp.array(grid.reshape(-1), dtype=float)
+        self.grid_meta = wp.array([grid_ox, grid_oy, 1.0 / grid_cell,
+                                   float(grid.shape[0])], dtype=float)
         self.snapshots = {}
         self.throttle_arr = wp.array([1.0], dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
@@ -758,7 +792,7 @@ class Session:
             wp.launch(self.kernel, dim=(nworld,), inputs=[
                 data.qpos, data.qvel, data.qfrc_applied, data.xfrc_applied,
                 data.xpos, data.xipos, data.xquat, data.cvel,
-                self.grads, self.route,
+                self.grid, self.grid_meta, self.route,
                 *[self.params[k] for k in (
                     "p_axial", "p_radius", "p_drive_sign", "p_motor", "p_active",
                     "p_power", "p_can_drive", "p_steered", "p_beam_c",
@@ -789,7 +823,7 @@ class Session:
         self.reset_metrics = reset_metrics
 
     def run(self, in_path, out_path):
-        n_req, seconds, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
+        n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
         self.throttle_arr.fill_(1.0)
@@ -800,6 +834,9 @@ class Session:
         self.params = fill_model(self.mjm, self.m, self.d, self.nworld,
                                  worlds, hfield, nrow, ncol, extent,
                                  params=self.params)
+        self.grid.assign(grid.reshape(-1))
+        self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                               float(grid.shape[0])])
         self.reset_metrics()
         t0 = time.perf_counter()
         wp.capture_launch(self.graph)
@@ -833,7 +870,7 @@ class Session:
               file=sys.stderr, flush=True)
 
     def live_init(self, in_path):
-        n_req, seconds, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
+        n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
         if n_req < self.nworld:
@@ -843,6 +880,9 @@ class Session:
         self.params = fill_model(self.mjm, self.m, self.d, self.nworld,
                                  worlds, hfield, nrow, ncol, extent,
                                  params=self.params)
+        self.grid.assign(grid.reshape(-1))
+        self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                               float(grid.shape[0])])
         self.d.qvel.zero_()
         self.d.qacc.zero_()
         self.d.qfrc_applied.zero_()
@@ -853,6 +893,14 @@ class Session:
         self.snapshots.clear()
         self.throttle_arr.fill_(1.0)
         self.reset_metrics()
+
+    def live_grid(self, cx, cy, grid_path):
+        b = open(grid_path, "rb").read()
+        n, cell, ox, oy = struct.unpack_from("<Ifff", b, 0)
+        grid = np.frombuffer(b, dtype="<f4", count=n * n, offset=16)
+        self.grid.assign(grid)
+        self.grid_meta.assign([ox, oy, 1.0 / cell, float(n)])
+        wp.synchronize()
 
     def live_save(self):
         d = self.d
@@ -941,13 +989,13 @@ def main():
         in_path, out_path = args[0], args[1]
     else:
         in_path, out_path = sys.argv[1:3]
-    nw, sec, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
+    nw, sec, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
     if nw < POOL_WORLDS:
         pad = dict(worlds[-1])
         pad["can_drive"] = 0
         worlds = worlds + [pad] * (POOL_WORLDS - nw)
     session = Session(POOL_WORLDS, sec, nrow, ncol, extent, worlds, hfield,
-                      route)
+                      route, grid, grid_cell, grid_ox, grid_oy)
     print(f"MJWarp session ready in {time.perf_counter()-t0:.3f}s "
           f"(capture={session.capture_s:.3f}s)", file=sys.stderr, flush=True)
     if not serve:
@@ -964,6 +1012,10 @@ def main():
                 if len(parts) > 2:
                     session.throttle_arr.fill_(float(parts[2]))
                 session.live_step(int(parts[1]), out_path)
+            elif cmd.startswith("LIVE_GRID "):
+                parts = cmd.split()
+                session.live_grid(float(parts[1]), float(parts[2]),
+                    os.path.join(os.path.dirname(out_path), "mjwarp_grid.bin"))
             elif cmd == "LIVE_SAVE":
                 print("MJWARP_OK", session.live_save(), flush=True)
                 continue

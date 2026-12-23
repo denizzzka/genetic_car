@@ -11,6 +11,7 @@ import std.algorithm : min, max;
 import std.bitmanip : littleEndianToNative, nativeToLittleEndian;
 import std.conv : to;
 import std.exception : enforce;
+import std.format : format;
 import std.file : read, write;
 import std.process : Pid, Pipe, pipe, spawnProcess, wait;
 import std.stdio;
@@ -31,6 +32,9 @@ import physics_world.terrain : TerrainConfig, terrainHeightAt;
 enum uint mjMagic = 0x42574A4D;  // "MJWB"
 enum uint mjMaxBeams = 64;
 enum uint mjMaxWheels = 6;
+/// Базовый кэш аналитических высот на GPU: 513×513 с шагом 0.25 м (±64 м).
+enum uint mjGridRows = 513;
+enum float mjGridCell = 0.25f;
 uint mjHfieldRows()
 {
     import std.process : environment;
@@ -321,7 +325,43 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
         putF32(b, p.y);
     }
 
+    const float gridExtent = max(64.0f, cast(float) seconds * 4.0f + 16.0f);
+    const uint cacheRows = gridExtent > 64.0f ? 1025u : mjGridRows;
+    const float gridStep = 2.0f * gridExtent / (cacheRows - 1);
+    writeTerrainGrid(b, tcfg, Vector3f(0.0f, 0.0f, 0.0f), cacheRows, gridStep);
+
     write(path, b);
+}
+
+/// Записать сетку аналитических высот вокруг `center` (ряд → +Y, столбец → +X).
+void writeTerrainGrid(ref ubyte[] b, const TerrainConfig tcfg,
+    const Vector3f center, uint rows, float cell)
+{
+    const float ox = center.x - 0.5f * (rows - 1) * cell;
+    const float oy = center.y - 0.5f * (rows - 1) * cell;
+    putU32(b, rows);
+    putF32(b, cell);
+    putF32(b, ox);
+    putF32(b, oy);
+    foreach (row; 0 .. rows)
+        foreach (col; 0 .. rows)
+            putF32(b, terrainHeightAt(tcfg,
+                vec3(ox + cast(float) col * cell,
+                    oy + cast(float) row * cell, 0.0f)));
+}
+
+/// Обновить кэш рельефа в живом воркере при уходе машины за пределы окна.
+void mjLiveGrid(const Vector3f center, const TerrainConfig tcfg)
+{
+    synchronized (serverLock_)
+    {
+        enforce(server_ !is null, "mjwarp live не инициализирован");
+        ubyte[] b;
+        b.reserve(1024 * 1024);
+        writeTerrainGrid(b, tcfg, center, mjGridRows, mjGridCell);
+        write(server_.gridPath, b);
+        server_.command("LIVE_GRID %.4f %.4f".format(center.x, center.y));
+    }
 }
 
 private uint getU32(const(ubyte)[] raw, size_t off)
@@ -392,6 +432,7 @@ private final class MjWarpServer
     Pid pid;
     string inPath;
     string outPath;
+    string gridPath;
     string workDir;
     double seconds;
 
@@ -399,6 +440,7 @@ private final class MjWarpServer
     {
         this.inPath = inPath;
         this.outPath = outPath;
+        this.gridPath = workDir ~ "/mjwarp_grid.bin";
         this.workDir = workDir;
         this.seconds = seconds;
         toWorker = pipe();

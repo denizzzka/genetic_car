@@ -15,7 +15,7 @@ import frame.frame : Frame;
 import physics_world.engine;
 import physics_world.physics : placedFrame;
 import physics_world.mjwarp : MjLiveSnapshot, mjLiveInit, mjLiveStep,
-    mjLiveSave, mjLiveRestore, mjOutcome, mjMaxWheels;
+    mjLiveSave, mjLiveRestore, mjLiveGrid, mjOutcome, mjMaxWheels;
 import physics_world.physics : RunOutcome;
 import physics_world.terrain : TerrainConfig;
 
@@ -119,6 +119,7 @@ final class MjWarpWorld : PhysWorld
     private ContactPair[] emptyContacts_;
     private double simTime_;
     private float throttle_ = 1.0f;
+    private Vector3f gridCenter_;
     private bool relCaptured_;
     private Vector3f frameRelPos_;
     private Quaternionf frameRelRot_;
@@ -133,6 +134,7 @@ final class MjWarpWorld : PhysWorld
         initialized_ = false;
         simTime_ = 0.0;
         throttle_ = 1.0f;
+        gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
     }
 
@@ -161,6 +163,16 @@ final class MjWarpWorld : PhysWorld
     private void applySnapshot(const MjLiveSnapshot s)
     {
         snap_ = s;
+        import std.math : abs;
+        // Кэш высот на GPU покрывает ±64 м: перецентрируем заранее, пока машина
+        // не подошла к краю, иначе в ядре включится медленный аналитический фолбэк.
+        if (initialized_
+            && (abs(s.framePos.x - gridCenter_.x) > 32.0f
+                || abs(s.framePos.y - gridCenter_.y) > 32.0f))
+        {
+            gridCenter_ = Vector3f(s.framePos.x, s.framePos.y, 0.0f);
+            mjLiveGrid(gridCenter_, cfg_);
+        }
         // Ось колеса в MuJoCo - локальный Z геома, в меше и модели D - локальный Y.
         // dlib.Quaternionf задаётся как (x, y, z, w): поворот +90° вокруг X.
         Quaternionf wheelAxisFix =
@@ -358,6 +370,7 @@ final class MjWarpWorld : PhysWorld
         initialized_ = false;
         simTime_ = 0.0;
         throttle_ = 1.0f;
+        gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
     }
 
