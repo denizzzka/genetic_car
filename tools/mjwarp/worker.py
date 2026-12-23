@@ -83,8 +83,9 @@ Q_FW = 8 + MAX_WHEELS
 
 try:
     import fused
+    import statebuf
 except ImportError:
-    from tools.mjwarp import fused
+    from tools.mjwarp import fused, statebuf
 
 # Hfield хранит нормализованные высоты; сдвиг вниз позволяетдержать z_min > 0.
 HFIELD_Z_OFFSET = -25.0
@@ -788,7 +789,10 @@ class Session:
         self.grid = wp.array(grid.reshape(-1), dtype=float)
         self.grid_meta = wp.array([grid_ox, grid_oy, 1.0 / grid_cell,
                                    float(grid.shape[0])], dtype=float)
-        self.snapshots = {}
+        self.state_buf = wp.zeros((statebuf.CAPACITY, nworld,
+                                   statebuf.STATE_PER_WORLD), dtype=float)
+        self.restore_slot = wp.zeros(1, dtype=wp.int32)
+        self.index = []
         self.grid_sig = None
         self.throttle_arr = wp.array([1.0], dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
@@ -835,12 +839,16 @@ class Session:
                               inputs=fused.fused_inputs(
                                   self.fused, self.grid, self.grid_meta,
                                   self.metrics, DT))
+                    wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                              inputs=self.save_inputs())
             self.graph = cap.graph
             with wp.ScopedCapture() as cap1:
                 wp.launch(fused.fused_step, dim=(nworld,),
                           inputs=fused.fused_inputs(
                               self.fused, self.grid, self.grid_meta,
                               self.metrics, DT))
+                wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                          inputs=self.save_inputs())
             self.live_graph = cap1.graph
         else:
             self.m.callback.control = control_cb
@@ -849,12 +857,21 @@ class Session:
             with wp.ScopedCapture() as cap:
                 for _ in range(self.nsteps):
                     mjw.step(self.m, self.d)
+                    wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                              inputs=self.save_inputs())
             self.graph = cap.graph
             with wp.ScopedCapture() as cap1:
                 mjw.step(self.m, self.d)
+                wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                          inputs=self.save_inputs())
             self.live_graph = cap1.graph
         self.capture_s = time.perf_counter() - t0
         self.reset_metrics = reset_metrics
+
+    def save_inputs(self):
+        qpos = self.fused["qpos"] if FUSED else self.d.qpos
+        qvel = self.fused["qvel"] if FUSED else self.d.qvel
+        return [self.state_buf, qpos, qvel, self.d.time, *self.metrics]
 
     def update_fused(self, worlds, grid, grid_cell, grid_ox, grid_oy, seconds):
         st = fused.make_state(self.nworld, worlds, self.route.numpy(),
@@ -867,6 +884,7 @@ class Session:
                 self.fused[k] = arr
 
     def run(self, in_path, out_path):
+        self.index.clear()
         n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
@@ -956,7 +974,7 @@ class Session:
         self.d.time.zero_()
         if hasattr(self.d, "qacc_warmstart"):
             self.d.qacc_warmstart.zero_()
-        self.snapshots.clear()
+        self.index.clear()
         self.throttle_arr.fill_(1.0)
         self.reset_metrics()
 
@@ -971,60 +989,32 @@ class Session:
         wp.synchronize()
 
     def live_save(self):
-        if FUSED:
-            if int(self.metrics[5].numpy()[0]) != 0:
-                return max(self.snapshots) if self.snapshots else -1
-            step = int(self.metrics[7].numpy()[0])
-            self.snapshots[step] = (
-                self.fused["qpos"].numpy()[0].copy(),
-                self.fused["qvel"].numpy()[0].copy(),
-                step * DT,
-                [a.numpy()[0].copy() for a in self.metrics],
-            )
-            if len(self.snapshots) > 256:
-                del self.snapshots[min(self.snapshots)]
-            return step
-        d = self.d
-        if int(self.metrics[5].numpy()[0]) != 0:
-            return max(self.snapshots) if self.snapshots else -1
-        step = int(round(float(d.time.numpy()[0]) / DT))
-        self.snapshots[step] = (
-            d.qpos.numpy()[0].copy(), d.qvel.numpy()[0].copy(),
-            float(d.time.numpy()[0]),
-            [a.numpy()[0].copy() for a in self.metrics],
-        )
-        if len(self.snapshots) > 256:
-            del self.snapshots[min(self.snapshots)]
-        return step
+        step = int(self.metrics[7].numpy()[0])
+        return step if self.index else -1
 
     def live_restore(self, step, out_path):
-        keys = [k for k in self.snapshots if k <= step]
+        keys = [s for s, _ in self.index if s <= step]
         if not keys:
             return -1
         key = max(keys)
-        qpos, qvel, time, metrics = self.snapshots[key]
-        d = self.d
-        if FUSED:
-            self.fused["qpos"].assign(qpos.reshape(-1))
-            self.fused["qvel"].assign(qvel.reshape(-1))
-        d.qpos.assign(qpos.reshape(-1))
-        d.qvel.assign(qvel.reshape(-1))
-        d.time.fill_(time)
-        d.qacc.zero_()
-        d.qfrc_applied.zero_()
-        d.xfrc_applied.zero_()
-        if hasattr(d, "qacc_warmstart"):
-            d.qacc_warmstart.zero_()
-        for a, m in zip(self.metrics, metrics):
-            a.assign(m.reshape(-1))
+        self.restore_slot.fill_((key // statebuf.SAVE_EVERY)
+                                % statebuf.CAPACITY)
+        qpos = self.fused["qpos"] if FUSED else self.d.qpos
+        qvel = self.fused["qvel"] if FUSED else self.d.qvel
+        wp.launch(statebuf.restore_state_kernel, dim=(self.nworld,),
+                  inputs=[self.state_buf, self.restore_slot, qpos, qvel,
+                          self.d.time, *self.metrics])
         if step > 1000000000:
-            # Откат «на месте»: сбрасываем таймер застоя, иначе restored
-            # снимок за долю секунды до схода снова сразу обрывается.
+            # Откат «на месте»: сбрасываем таймер застоя.
             self.metrics[2].zero_()
-            self.metrics[3].assign(metrics[0].reshape(-1))
-        if not FUSED:
+            self.metrics[3].assign(self.metrics[0])
+        if FUSED:
+            wp.launch(fused.fused_pose_kernel, dim=(self.nworld,),
+                      inputs=fused.pose_inputs(self.fused))
+        else:
             mjw.forward(self.m, self.d)
         wp.synchronize()
+        self.index = [(s, p) for s, p in self.index if s <= key]
         self.live_step(0, out_path)
         return key
 
@@ -1032,6 +1022,15 @@ class Session:
         for _ in range(nsteps):
             wp.capture_launch(self.live_graph)
         wp.synchronize()
+        step = int(self.metrics[7].numpy()[0])
+        last = self.index[-1][0] if self.index else 0
+        if step - last >= statebuf.SAVE_EVERY:
+            prog = float(self.metrics[0].numpy()[0])
+            for s in range(last + statebuf.SAVE_EVERY,
+                           step + 1, statebuf.SAVE_EVERY):
+                self.index.append((s, prog))
+            if len(self.index) > statebuf.CAPACITY:
+                self.index = self.index[-statebuf.CAPACITY:]
         if FUSED:
             xpos = self.fused["xpos"].numpy()[0]
             xquat = self.fused["xquat"].numpy()[0]

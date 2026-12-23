@@ -197,6 +197,96 @@ def route_target(focus: wp.vec2, route: wp.array2d[float],
                    route[j, 1] * (1.0 - u) + route[j + 1, 1] * u)
 
 
+@wp.func
+def write_poses(
+    w: int, qpos: wp.array2d[float], qvel: wp.array2d[float],
+    xpos: wp.array2d[wp.vec3], xquat: wp.array2d[wp.quat],
+    cvel: wp.array2d[wp.spatial_vector],
+    frame_mass: wp.array1d[float], frame_com: wp.array2d[float],
+    pivot_local: wp.array2d[float], steer_mass: wp.array1d[float],
+    wheel_m: wp.array2d[float],
+    wheel_pos: wp.array3d[float], wheel_axle: wp.array3d[float],
+    p_active: wp.array2d[wp.int32], wheel_sw: wp.array2d[wp.int32],
+    root: wp.vec3, q: wp.quat, vcom: wp.vec3, omega: wp.vec3,
+    theta: float, omega_steer: float, com_local: wp.vec3, piv: wp.vec3,
+):
+    com_world = root + qrot(q, com_local)
+    xpos[w, worker.B_FRAME] = root
+    xquat[w, worker.B_FRAME] = q
+    cvel[w, worker.B_FRAME] = wp.spatial_vector(
+        omega, vcom - wp.cross(omega, qrot(q, com_local)))
+    pivot_w = root + qrot(q, piv)
+    s_axis = qrot(q, wp.vec3(0.0, 0.0, 1.0))
+    q_steer = qaxis(s_axis, theta)
+    q_front = qmul(q_steer, q)
+    xpos[w, worker.B_STEER] = pivot_w
+    xquat[w, worker.B_STEER] = q_front
+    cvel[w, worker.B_STEER] = wp.spatial_vector(
+        omega + omega_steer * s_axis, vcom + wp.cross(omega, pivot_w - com_world))
+    for i in range(MAX_WHEELS):
+        if p_active[w, i] == 0:
+            continue
+        is_sw = wheel_sw[w, i] == 1
+        bid = worker.B_SW + i if is_sw else worker.B_FW + i
+        parent_q = q_front if is_sw else q
+        wp_rel = wp.vec3(wheel_pos[w, i, 0] - piv.x,
+                         wheel_pos[w, i, 1] - piv.y,
+                         wheel_pos[w, i, 2] - piv.z)
+        center = pivot_w + qrot(q_steer, qrot(q, wp_rel)) if is_sw \
+            else root + qrot(q, wp.vec3(wheel_pos[w, i, 0],
+                                        wheel_pos[w, i, 1],
+                                        wheel_pos[w, i, 2]))
+        axle = wp.normalize(qrot(parent_q, wp.vec3(
+            wheel_axle[w, i, 0], wheel_axle[w, i, 1], wheel_axle[w, i, 2])))
+        spin = qvel[w, worker.D_SW + i if is_sw else worker.D_FW + i]
+        w_ang = omega + (omega_steer * s_axis if is_sw else wp.vec3(0.0)) + spin * axle
+        w_vel = vcom + wp.cross(omega, center - com_world)
+        if is_sw:
+            w_vel += wp.cross(omega_steer * s_axis, center - pivot_w)
+        axle_local = wp.normalize(wp.vec3(
+            wheel_axle[w, i, 0], wheel_axle[w, i, 1], wheel_axle[w, i, 2]))
+        spin_angle = qpos[w, worker.Q_SW + i if is_sw else worker.Q_FW + i]
+        xpos[w, bid] = center
+        xquat[w, bid] = qmul(parent_q, qaxis(axle_local, spin_angle))
+        cvel[w, bid] = wp.spatial_vector(w_ang, w_vel)
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def fused_pose_kernel(
+    qpos: wp.array2d[float], qvel: wp.array2d[float],
+    xpos: wp.array2d[wp.vec3], xquat: wp.array2d[wp.quat],
+    cvel: wp.array2d[wp.spatial_vector],
+    frame_mass: wp.array1d[float], frame_com: wp.array2d[float],
+    pivot_local: wp.array2d[float], steer_mass: wp.array1d[float],
+    wheel_m: wp.array2d[float],
+    wheel_pos: wp.array3d[float], wheel_axle: wp.array3d[float],
+    p_active: wp.array2d[wp.int32], wheel_sw: wp.array2d[wp.int32],
+):
+    w = wp.tid()
+    root = wp.vec3(qpos[w, 0], qpos[w, 1], qpos[w, 2])
+    q = wp.quat(qpos[w, 3], qpos[w, 4], qpos[w, 5], qpos[w, 6])
+    vcom = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
+    omega = wp.vec3(qvel[w, 3], qvel[w, 4], qvel[w, 5])
+    piv = wp.vec3(pivot_local[w, 0], pivot_local[w, 1], pivot_local[w, 2])
+    cm = frame_mass[w] * wp.vec3(frame_com[w, 0], frame_com[w, 1],
+                                 frame_com[w, 2]) + steer_mass[w] * piv
+    for i in range(MAX_WHEELS):
+        if p_active[w, i] != 0:
+            cm += wheel_m[w, i] * wp.vec3(wheel_pos[w, i, 0],
+                                          wheel_pos[w, i, 1],
+                                          wheel_pos[w, i, 2])
+    mtot = frame_mass[w] + steer_mass[w]
+    for i in range(MAX_WHEELS):
+        if p_active[w, i] != 0:
+            mtot += wheel_m[w, i]
+    com_local = cm / wp.max(mtot, 1e-6)
+    write_poses(w, qpos, qvel, xpos, xquat, cvel, frame_mass, frame_com,
+                pivot_local, steer_mass, wheel_m, wheel_pos, wheel_axle,
+                p_active, wheel_sw, root, q, vcom,
+                omega, qpos[w, worker.Q_STEER], qvel[w, worker.D_STEER],
+                com_local, piv)
+
+
 @wp.kernel(module="unique", enable_backward=False)
 def fused_step(
     qpos: wp.array2d[float],
@@ -530,45 +620,10 @@ def fused_step(
         qvel[w, 4] = omega.y
         qvel[w, 5] = omega.z
 
-    # Синхронизация поз для сравнения с MuJoCo Warp.
-    xpos[w, worker.B_FRAME] = root
-    xquat[w, worker.B_FRAME] = q
-    cvel[w, worker.B_FRAME] = wp.spatial_vector(
-        omega, vcom - wp.cross(omega, qrot(q, com_local)))
-    pivot_w = root + qrot(q, piv)
-    s_axis = qrot(q, wp.vec3(0.0, 0.0, 1.0))
-    q_steer = qaxis(s_axis, theta)
-    q_front = qmul(q_steer, q)
-    xpos[w, worker.B_STEER] = pivot_w
-    xquat[w, worker.B_STEER] = q_front
-    cvel[w, worker.B_STEER] = wp.spatial_vector(
-        omega + omega_steer * s_axis, vcom + wp.cross(omega, pivot_w - com_world))
-    for i in range(MAX_WHEELS):
-        if p_active[w, i] == 0:
-            continue
-        is_sw = wheel_sw[w, i] == 1
-        bid = worker.B_SW + i if is_sw else worker.B_FW + i
-        parent_q = q_front if is_sw else q
-        wp_rel = wp.vec3(wheel_pos[w, i, 0] - piv.x,
-                         wheel_pos[w, i, 1] - piv.y,
-                         wheel_pos[w, i, 2] - piv.z)
-        center = pivot_w + qrot(q_steer, qrot(q, wp_rel)) if is_sw \
-            else root + qrot(q, wp.vec3(wheel_pos[w, i, 0],
-                                        wheel_pos[w, i, 1],
-                                        wheel_pos[w, i, 2]))
-        axle = wp.normalize(qrot(parent_q, wp.vec3(
-            wheel_axle[w, i, 0], wheel_axle[w, i, 1], wheel_axle[w, i, 2])))
-        spin = qvel[w, worker.D_SW + i if is_sw else worker.D_FW + i]
-        w_ang = omega + (omega_steer * s_axis if is_sw else wp.vec3(0.0)) + spin * axle
-        w_vel = vcom + wp.cross(omega, center - com_world)
-        if is_sw:
-            w_vel += wp.cross(omega_steer * s_axis, center - pivot_w)
-        axle_local = wp.normalize(wp.vec3(
-            wheel_axle[w, i, 0], wheel_axle[w, i, 1], wheel_axle[w, i, 2]))
-        spin_angle = qpos[w, worker.Q_SW + i if is_sw else worker.Q_FW + i]
-        xpos[w, bid] = center
-        xquat[w, bid] = qmul(parent_q, qaxis(axle_local, spin_angle))
-        cvel[w, bid] = wp.spatial_vector(w_ang, w_vel)
+    write_poses(w, qpos, qvel, xpos, xquat, cvel, frame_mass, frame_com,
+        pivot_local, steer_mass, wheel_m, wheel_pos, wheel_axle,
+        p_active, wheel_sw, root, q, vcom, omega, theta, omega_steer,
+        com_local, piv)
     m_step[w] = step + 1
 
 
@@ -680,3 +735,10 @@ def fused_inputs(f, grid, grid_meta, metrics, dt, nsub=1):
         f["route"], *metrics, f["throttle_arr"], f["nroute"],
         f["seconds"], dt, nsub,
     ]
+
+
+def pose_inputs(f):
+    return [f["qpos"], f["qvel"], f["xpos"], f["xquat"], f["cvel"],
+            f["frame_mass"], f["frame_com"], f["pivot_local"],
+            f["steer_mass"], f["wheel_m"], f["wheel_pos"], f["wheel_axle"],
+            f["p_active"], f["wheel_sw"]]
