@@ -824,11 +824,11 @@ class BuggyScene: Scene
     private void spawnLiveBuggyRun(const Frame frame)
     {
         liveWorld = acquireWorld();
-        livePhysics = new BuggyPhysics(new Buggy(placedFrame(frame)),
-            liveWorld, sharedTerrain());
         import physics_world.engine_mjwarp : MjWarpWorld;
         if (auto mj = cast(MjWarpWorld) liveWorld)
             mj.configureLive(frame, sharedTerrain().config);
+        livePhysics = new BuggyPhysics(new Buggy(placedFrame(frame)),
+            liveWorld, sharedTerrain());
 
         // Заезд начинается со старта: окно маршрута возвращаем к началу,
         // иначе лента осталась бы у места, где закончил прошлый заезд.

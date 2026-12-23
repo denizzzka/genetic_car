@@ -126,7 +126,6 @@ final class MjWarpWorld : PhysWorld
         cfg_ = cfg;
         initialized_ = false;
         simTime_ = 0.0;
-        bodies_ = null;
     }
 
     /// Вердикт GPU-ядра за последний шаг, без догадок на стороне D.
