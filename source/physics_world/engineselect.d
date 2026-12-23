@@ -2,10 +2,10 @@
  * Выбор физического движка.
  *
  * Модель машины не знает про движки: она просит `createPhysWorld` и получает
- * `PhysWorld`. Кто за этим стоит - Newton, Jolt или Box3D - решает здесь, один
+ * `PhysWorld`. Кто за этим стоит - Jolt, MJWarp, Newton или Box3D - решает здесь, один
  * раз на процесс, до того как вьюер и генетический драйвер создадут первые миры.
  *
- * Выбор приходит из командной строки (`--engine jolt|newton|box3d|physx`) и разбирается
+ * Выбор приходит из командной строки (`--engine jolt|newton|box3d|mjwarp`) и разбирается
  * ДО старта dagon: dagon свои аргументы командной строки не разбирает, но
  * лишний флаг в `args` вьюеру лучше не отдавать.
  */
@@ -19,7 +19,6 @@ import physics_world.engine;
 import physics_world.engine_box3d;
 import physics_world.engine_jolt;
 import physics_world.engine_newton;
-import physics_world.engine_physx;
 import physics_world.engine_mjwarp;
 
 /// Выбранный движок. Читается после `selectEngine`; до него — `jolt`: Jolt
@@ -27,21 +26,16 @@ import physics_world.engine_mjwarp;
 version (unittest)
 private __gshared PhysicsEngine selected_ = PhysicsEngine.jolt;
 else
-private __gshared PhysicsEngine selected_ = PhysicsEngine.physx;
+private __gshared PhysicsEngine selected_ = PhysicsEngine.jolt;
 
 /// Движок назвали в командной строке — тогда своё мнение не навязываем.
 private __gshared bool chosen_;
-
-/// Материалы и мотор шарнира теперь совпадают с Jolt; коэффициент
-/// компенсирует только разницу солверов PhysX и Jolt на одном и том же заезде.
-enum float physXDriveScale = 1.2f;
 
 enum PhysicsEngine
 {
     newton,
     jolt,
     box3d,
-    physx,
     mjwarp,
 }
 
@@ -53,7 +47,6 @@ string engineName(PhysicsEngine e) @property
         case PhysicsEngine.newton: return "newton";
         case PhysicsEngine.jolt: return "jolt";
         case PhysicsEngine.box3d: return "box3d";
-        case PhysicsEngine.physx: return "physx";
         case PhysicsEngine.mjwarp: return "mjwarp";
     }
 }
@@ -89,15 +82,14 @@ string[] selectEngine(string[] args)
         else
             continue;
         enforce(name == "jolt" || name == "newton" || name == "box3d"
-            || name == "physx" || name == "mjwarp",
+            || name == "mjwarp",
             "неизвестный движок: " ~ name
-            ~ " (доступны jolt, newton, box3d, physx, mjwarp)");
+            ~ " (доступны jolt, newton, box3d, mjwarp)");
         switch (name)
         {
             case "jolt": selected_ = PhysicsEngine.jolt; break;
             case "newton": selected_ = PhysicsEngine.newton; break;
             case "box3d": selected_ = PhysicsEngine.box3d; break;
-            case "physx": selected_ = PhysicsEngine.physx; break;
             case "mjwarp": selected_ = PhysicsEngine.mjwarp; break;
             default: assert(false);
         }
@@ -108,7 +100,7 @@ string[] selectEngine(string[] args)
 }
 
 /**
- * Движок по умолчанию - PhysX 5 GPU; остальные доступны явным `--engine`.
+ * Движок по умолчанию - Jolt; остальные доступны явным `--engine`.
  */
 void defaultEngine(PhysicsEngine e)
 {
@@ -133,23 +125,13 @@ PhysWorld createPhysWorld()
             return physics_world.engine_jolt.createPhysWorld();
         case PhysicsEngine.box3d:
             return physics_world.engine_box3d.createPhysWorld();
-        case PhysicsEngine.physx:
-            try
-                return new PhysXWorld();
-            catch (Exception e)
-            {
-                import std.stdio : writefln;
-                writefln("physx GPU недоступен (%s), откат на jolt", e.msg);
-                return new JoltPhysWorld();
-            }
         case PhysicsEngine.mjwarp:
             return new MjWarpWorld();
     }
 }
 
 /// Замок движка на время заезда. У Jolt миры из разных потоков портят друг
-/// друга, поэтому заезд идёт под замком; у Newton и Box3D своего общего
-/// состояния нет, и там возвращается null: заезды идут параллельно.
+/// друга, поэтому заезд идёт под замком; у остальных возвращается null.
 Object simLock() @property
 {
     return selected_ == PhysicsEngine.jolt ? joltLock : null;

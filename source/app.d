@@ -382,7 +382,7 @@ void main(string[] args)
         return;
     }
     if (args.canFind("-headless") || args.canFind("--headless"))
-        defaultEngine(PhysicsEngine.physx);
+        defaultEngine(PhysicsEngine.jolt);
     if (args.canFind("-viab"))
     {
         import genetics.chromosome : Chromosome, mutated;

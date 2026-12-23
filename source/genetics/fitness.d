@@ -411,18 +411,9 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         return true;
     }
 
-    import std.process : environment;
-    import std.conv : to;
-    import physics_world.engineselect : selectedEngine, PhysicsEngine;
-    const bool gpuRun = environment.get("PX_GPU", null) !is null;
-    const uint batchSteps = gpuRun && selectedEngine == PhysicsEngine.physx
-        ? cast(uint) environment.get("PX_BATCH", "1").to!uint : 1;
     while (physics.time < seconds)
     {
-        if (batchSteps > 1)
-            physics.stepBatch(dt, retry.throttle(physics.time), batchSteps);
-        else
-            physics.step(dt, retry.throttle(physics.time));
+        physics.step(dt, retry.throttle(physics.time));
         retry.observe(physics.time, farthest,
             abs(alongCourse(physics.masterBody.velocity)));
 

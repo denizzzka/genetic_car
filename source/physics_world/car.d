@@ -475,24 +475,6 @@ final class BuggyPhysics
         route_ = fixedRoute();
     }
 
-    void setCollisionGroup(uint group)
-    {
-        import physics_world.engine_physx : PhysXWorld;
-        auto px = cast(PhysXWorld) world;
-        if (px is null)
-            return;
-        if (master !is null)
-            px.setBodyGroup(master, group);
-        if (steer !is null)
-            px.setBodyGroup(steer, group);
-        foreach (b; beamBodies)
-            if (b !is null)
-                px.setBodyGroup(b, group);
-        foreach (w; wheelBodies)
-            if (w !is null)
-                px.setBodyGroup(w, group);
-    }
-
     ~this()
     {
         dispose();
@@ -573,11 +555,6 @@ final class BuggyPhysics
         applyWheelSpinGovernor(controlPeriod * count);
         applySteer();
         applyHeldTorques();
-        if (steerJoint_ !is null)
-        {
-            import physics_world.engine_physx : applySteerDrive;
-            applySteerDrive(steerJoint_);
-        }
         world.stepBatch(dt, count);
         elapsed_ += dt * count;
         syncBodies();
@@ -619,11 +596,6 @@ final class BuggyPhysics
             applySteer();
         }
         applyHeldTorques();
-        if (steerJoint_ !is null)
-        {
-            import physics_world.engine_physx : applySteerDrive;
-            applySteerDrive(steerJoint_);
-        }
     }
 
     void afterStep(double dt)
@@ -683,10 +655,6 @@ final class BuggyPhysics
                 // колесо крутится по «генному» направлению оси, текущая
                 // ориентация знак не разворачивает.
                 float t = throttle * fr.motorPower / baseThrottle;
-                import physics_world.engineselect : selectedEngine, PhysicsEngine,
-                    physXDriveScale;
-                if (selectedEngine == PhysicsEngine.physx)
-                    t *= physXDriveScale;
                 const float cap = wheelAxialMom[i] * maxWheelAngularAccel;
                 if (abs(t) > cap)
                     t = copysign(cap, t);
@@ -1640,18 +1608,10 @@ version (unittest)
             const vec3 r = oTrue.rotate(beamLocal[i]);
             const vec3 pos = owner.worldPosition + r;
             const Quaternionf q = oTrue * beamLocalQuat[i];
-            import physics_world.engine_physx : PhysXBody;
-            if (auto px = cast(PhysXBody)b)
-                px.setKinematicState(pos, q,
-                    owner.velocity + cross(owner.angularVelocity, r),
-                    owner.angularVelocity);
-            else
-            {
-                b.worldTransform(pos, q);
-                b.syncPose();
-                b.velocity = owner.velocity + cross(owner.angularVelocity, r);
-                b.angularVelocity = owner.angularVelocity;
-            }
+            b.worldTransform(pos, q);
+            b.syncPose();
+            b.velocity = owner.velocity + cross(owner.angularVelocity, r);
+            b.angularVelocity = owner.angularVelocity;
         }
     }
 

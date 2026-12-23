@@ -16,9 +16,6 @@ stringImportPaths "assets"
 stringImportPaths "."
 
 // Бандловые libSDL2*, libnewton.so, libjoltc.so и libdg*.so лежат рядом с
-// бинарником. RUNPATH $ORIGIN даёт dlopen их без LD_LIBRARY_PATH - и при dub run,
-// и при прямом запуске, и из любого каталога.
+// бинарником. RUNPATH $ORIGIN даёт dlopen их без LD_LIBRARY_PATH.
 lflags "-Wl,--disable-new-dtags,-rpath,$$ORIGIN"
 
-// C-слой PhysX 5 GPU собирается из ~/Dev/PhysX, если SDK установлен.
-preBuildCommands "$PACKAGE_DIR/third_party/physx/build.sh"
