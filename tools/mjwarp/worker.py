@@ -25,7 +25,7 @@ MAX_STEER_BEAMS = 16
 MAX_WHEELS = 6
 DT = 1.0 / 120.0
 POOL_WORLDS = int(os.environ.get("MJWARP_WORLDS", "100"))
-FUSED = os.environ.get("MJWARP_FUSED", "0") == "1"
+FUSED = os.environ.get("MJWARP_FUSED", "1") == "1"
 
 # Константы из source/physics_world/physics.d и car.d.
 GRAVITY = 9.80665
