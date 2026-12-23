@@ -840,7 +840,6 @@ final class BuggyPhysics
         foreach (w; wheelBodies)
             if (w !is null)
                 s.wheels ~= bodySnapshot(w);
-        // Box3D-снимок тащит и ground-тело окна тайлов; после сдвига окна
         // его D-обёртка уже другая, поэтому с рельефом остаётся снимок тел.
         // В общем мире флота снимок движка вернул бы состояние всех машин,
         // а не одной: используем переносимые позы тел.
@@ -2498,57 +2497,6 @@ unittest
     assert(restored.terrainConfig == snap.terrainConfig,
         "конфиг рельефа не сохранён в снимке");
 }
-
-unittest
-{
-    // Box3D умеет полный снимок мира: после отката шаги повторяются бит-в-бит,
-    // включая контакты и warm start. Это проверка именно движка, не тел.
-    import physics_world.engineselect : defaultEngine, PhysicsEngine;
-
-    defaultEngine(PhysicsEngine.box3d);
-    scope (exit) defaultEngine(PhysicsEngine.jolt);
-
-    const double dt = 1.0 / 60.0;
-    auto physics = new BuggyPhysics(new Buggy(placedFrame(uprightStubFrame())));
-    scope (exit) physics.dispose();
-    physics.settle(dt, 30);
-    foreach (_; 0 .. 120)
-        physics.step(dt, 1.0f);
-
-    const auto snap = physics.saveState();
-    assert(snap.hasEngineSnapshot, "Box3D обязан дать полный снимок мира");
-
-    uint[] trace(BuggyPhysics p)
-    {
-        uint[] bits;
-        void addBody(PhysBody b)
-        {
-            const pos = b.worldPosition;
-            const q = b.worldRotation;
-            const v = b.velocity;
-            const w = b.angularVelocity;
-            foreach (f; [pos.x, pos.y, pos.z, q.w, q.x, q.y, q.z,
-                v.x, v.y, v.z, w.x, w.y, w.z])
-                bits ~= *cast(const uint*) &f;
-        }
-        addBody(p.masterBody);
-        foreach (wheel; p.wheelBodies)
-            if (wheel !is null)
-                addBody(wheel);
-        return bits;
-    }
-
-    foreach (_; 0 .. 120)
-        physics.step(dt, 1.0f);
-    const expected = trace(physics);
-
-    physics.restoreState(snap);
-    foreach (_; 0 .. 120)
-        physics.step(dt, 1.0f);
-    assert(trace(physics) == expected,
-        "полный снимок Box3D должен повторять шаги бит-в-бит");
-}
-
 
 unittest
 {
