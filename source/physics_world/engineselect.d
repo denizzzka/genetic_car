@@ -2,10 +2,10 @@
  * Выбор физического движка.
  *
  * Модель машины не знает про движки: она просит `createPhysWorld` и получает
- * `PhysWorld`. Кто за этим стоит - Jolt, MJWarp, Newton или Box3D - решает здесь, один
+ * `PhysWorld`. Кто за этим стоит - Jolt, MJWarp или Box3D - решает здесь, один
  * раз на процесс, до того как вьюер и генетический драйвер создадут первые миры.
  *
- * Выбор приходит из командной строки (`--engine jolt|newton|box3d|mjwarp`) и разбирается
+ * Выбор приходит из командной строки (`--engine jolt|box3d|mjwarp`) и разбирается
  * ДО старта dagon: dagon свои аргументы командной строки не разбирает, но
  * лишний флаг в `args` вьюеру лучше не отдавать.
  */
@@ -18,7 +18,6 @@ import std.exception : enforce;
 import physics_world.engine;
 import physics_world.engine_box3d;
 import physics_world.engine_jolt;
-import physics_world.engine_newton;
 import physics_world.engine_mjwarp;
 
 /// Выбранный движок. Читается после `selectEngine`; до него — `jolt`: Jolt
@@ -33,7 +32,6 @@ private __gshared bool chosen_;
 
 enum PhysicsEngine
 {
-    newton,
     jolt,
     box3d,
     mjwarp,
@@ -44,7 +42,6 @@ string engineName(PhysicsEngine e) @property
 {
     final switch (e)
     {
-        case PhysicsEngine.newton: return "newton";
         case PhysicsEngine.jolt: return "jolt";
         case PhysicsEngine.box3d: return "box3d";
         case PhysicsEngine.mjwarp: return "mjwarp";
@@ -58,8 +55,7 @@ PhysicsEngine selectedEngine() @property
 
 /// Разобрать `--engine <имя>` (или `--engine=<имя>`) и вернуть args без
 /// разобранного флага: лишние аргументы вьюеру dagon передавать не нужно.
-/// Неизвестное имя — исключение, а не молчаливый откат: иначе прогон, который
-/// просили вести на Jolt, тихо уехал бы на Newton.
+/// Неизвестное имя — исключение, а не молчаливый откат на другой движок.
 string[] selectEngine(string[] args)
 {
     size_t i;
@@ -81,14 +77,13 @@ string[] selectEngine(string[] args)
         }
         else
             continue;
-        enforce(name == "jolt" || name == "newton" || name == "box3d"
+        enforce(name == "jolt" || name == "box3d"
             || name == "mjwarp",
             "неизвестный движок: " ~ name
-            ~ " (доступны jolt, newton, box3d, mjwarp)");
+            ~ " (доступны jolt, box3d, mjwarp)");
         switch (name)
         {
             case "jolt": selected_ = PhysicsEngine.jolt; break;
-            case "newton": selected_ = PhysicsEngine.newton; break;
             case "box3d": selected_ = PhysicsEngine.box3d; break;
             case "mjwarp": selected_ = PhysicsEngine.mjwarp; break;
             default: assert(false);
@@ -119,8 +114,6 @@ PhysWorld createPhysWorld()
 {
     final switch (selected_)
     {
-        case PhysicsEngine.newton:
-            return physics_world.engine_newton.createPhysWorld();
         case PhysicsEngine.jolt:
             return physics_world.engine_jolt.createPhysWorld();
         case PhysicsEngine.box3d:

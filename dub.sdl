@@ -5,7 +5,6 @@ copyright "Copyright © 2026, Denis Feklushkin"
 license "proprietary"
 dependency "dagon" version="~>1.6.0"
 dependency "dagon:jolt" version="~>1.6.0"
-dependency "dagon:newton" version="~>1.6.0"
 dependency "fast_noise" version="~>1.0.5"
 dependency "box3d" version="~>1.2.0"
 
@@ -15,7 +14,7 @@ stringImportPaths "assets"
 // Хэш кода выращивания берется CTFE-импортом исходников (см. genetics.persistence).
 stringImportPaths "."
 
-// Бандловые libSDL2*, libnewton.so, libjoltc.so и libdg*.so лежат рядом с
+// Бандловые libSDL2*, libjoltc.so и libdg*.so лежат рядом с
 // бинарником. RUNPATH $ORIGIN даёт dlopen их без LD_LIBRARY_PATH.
 lflags "-Wl,--disable-new-dtags,-rpath,$$ORIGIN"
 

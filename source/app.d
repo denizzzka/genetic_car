@@ -278,7 +278,7 @@ void main(string[] args)
             frame.motorPower = initialMotorPower;
             return frame;
         }
-        foreach (engine; [PhysicsEngine.jolt, PhysicsEngine.newton])
+        foreach (engine; [PhysicsEngine.jolt])
         {
             defaultEngine(engine);
             auto p = new BuggyPhysics(new Buggy(placedFrame(fork())));
@@ -342,7 +342,7 @@ void main(string[] args)
                 frame.motorPower = initialMotorPower;
                 return frame;
             }
-            foreach (engine; [PhysicsEngine.jolt, PhysicsEngine.newton])
+            foreach (engine; [PhysicsEngine.jolt])
             {
                 defaultEngine(engine);
                 auto p = new BuggyPhysics(new Buggy(placedFrame(forkNoWheels())));
@@ -359,7 +359,7 @@ void main(string[] args)
                     selectedEngineName, p.steerYaw);
             }
         }
-        foreach (engine; [PhysicsEngine.jolt, PhysicsEngine.newton])
+        foreach (engine; [PhysicsEngine.jolt])
         {
             defaultEngine(engine);
             auto p = new BuggyPhysics(new Buggy(placedFrame(box())));
