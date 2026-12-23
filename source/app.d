@@ -37,6 +37,7 @@ private struct HeadlessOptions
     string saveBuggyPath;
     string loadBuggyPath;
     string loadRunPath;
+    string dumpFramePath;
 }
 
 private HeadlessOptions parseHeadless(string[] args)
@@ -82,6 +83,10 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-load-run", "--load-run":
                 if (i + 1 < args.length)
                     opt.loadRunPath = args[++i];
+                break;
+            case "-dump-frame", "--dump-frame":
+                if (i + 1 < args.length)
+                    opt.dumpFramePath = args[++i];
                 break;
             default:
                 break;
@@ -155,6 +160,23 @@ void main(string[] args)
         enforce(!grown.isNull, "основатель не вырастает в каркас");
         saveBuggy(early.saveBuggyPath, chromosome, grown.get);
         writefln("багги сохранён: %s", early.saveBuggyPath);
+        return;
+    }
+    if (early.dumpFramePath.length)
+    {
+        import genetics.initial_data : startChromosome;
+        import genetics.growth : develop;
+        import physics_world.car : Buggy;
+        import physics_world.mjwarp : writeMjWarpBatch;
+        import physics_world.physics : placedFrame;
+        import physics_world.terrain : sharedTerrain;
+
+        const auto grown = develop(startChromosome());
+        enforce(!grown.isNull, "основатель не вырастает в каркас");
+        auto buggy = new Buggy(placedFrame(grown.get));
+        writeMjWarpBatch(early.dumpFramePath, [buggy], 5.0,
+            sharedTerrain().config);
+        writefln("пакет MJWarp записан: %s", early.dumpFramePath);
         return;
     }
     if (early.loadRunPath.length)

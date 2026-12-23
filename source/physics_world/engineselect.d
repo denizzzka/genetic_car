@@ -41,9 +41,10 @@ enum PhysicsEngine
     jolt,
     box3d,
     physx,
+    mjwarp,
 }
 
-/// Имя движка для вывода и разбора командной строки: `jolt`/`newton`/`box3d`.
+/// Имя движка для вывода и разбора командной строки.
 string engineName(PhysicsEngine e) @property
 {
     final switch (e)
@@ -52,6 +53,7 @@ string engineName(PhysicsEngine e) @property
         case PhysicsEngine.jolt: return "jolt";
         case PhysicsEngine.box3d: return "box3d";
         case PhysicsEngine.physx: return "physx";
+        case PhysicsEngine.mjwarp: return "mjwarp";
     }
 }
 
@@ -86,15 +88,16 @@ string[] selectEngine(string[] args)
         else
             continue;
         enforce(name == "jolt" || name == "newton" || name == "box3d"
-            || name == "physx",
+            || name == "physx" || name == "mjwarp",
             "неизвестный движок: " ~ name
-            ~ " (доступны jolt, newton, box3d, physx)");
+            ~ " (доступны jolt, newton, box3d, physx, mjwarp)");
         switch (name)
         {
             case "jolt": selected_ = PhysicsEngine.jolt; break;
             case "newton": selected_ = PhysicsEngine.newton; break;
             case "box3d": selected_ = PhysicsEngine.box3d; break;
             case "physx": selected_ = PhysicsEngine.physx; break;
+            case "mjwarp": selected_ = PhysicsEngine.mjwarp; break;
             default: assert(false);
         }
         chosen_ = true;
@@ -138,6 +141,8 @@ PhysWorld createPhysWorld()
                 writefln("physx GPU недоступен (%s), откат на jolt", e.msg);
                 return new JoltPhysWorld();
             }
+        case PhysicsEngine.mjwarp:
+            throw new Exception("mjwarp работает только в пакетном прогоне отбора");
     }
 }
 

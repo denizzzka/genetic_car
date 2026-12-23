@@ -157,7 +157,35 @@ void runPhysics(ref PhysicsBatch batch, const EvolutionConfig params,
     import std.process : environment;
     import std.conv : to;
     import std.algorithm : min;
-    if (environment.get("PX_FLEET", "0") == "1" && n > 1)
+    import physics_world.engineselect : selectedEngine, PhysicsEngine;
+    import physics_world.mjwarp : runMjWarpBatch, mjOutcome;
+    import physics_world.terrain : sharedTerrain;
+
+    if (environment.get("MJWARP", "0") == "1"
+        || selectedEngine == PhysicsEngine.mjwarp)
+    {
+        runs = new PhysicsResult[n];
+        const size_t limit = environment.get("MJWARP_LIMIT", "0").to!uint;
+        size_t start = 0;
+        while (start < n)
+        {
+            const size_t end = limit > 0 ? min(start + limit, n) : n;
+            const auto mj = runMjWarpBatch(batch.needPhysics[start .. end],
+                params.simulateSeconds, sharedTerrain().config);
+            foreach (k, r; mj)
+            {
+                runs[start + k].score = r.score;
+                runs[start + k].distance = r.distance;
+                runs[start + k].reachTime = r.reachTime;
+                runs[start + k].wheels = r.wheels;
+                runs[start + k].beams = r.beams;
+                runs[start + k].survived = r.survived;
+                runs[start + k].why = mjOutcome(r.outcome);
+            }
+            start = end;
+        }
+    }
+    else if (environment.get("PX_FLEET", "0") == "1" && n > 1)
     {
         import genetics.fitnessbatch : physicsFitnessBatch;
         const limit = cast(size_t) environment.get("PX_FLEET_LIMIT", "0").to!uint;

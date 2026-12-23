@@ -1,0 +1,435 @@
+/**
+ * Мост к GPU-батчу MuJoCo Warp.
+ *
+ * D считает каркас, масса/инерция рамы и рельеф, затем отдаёт их компактным
+ * бинарным пакетом внешнему воркеру; воркер возвращает итоги заездов. Один
+ * пакет на поколение, без пошагового обмена с хостом.
+ */
+module physics_world.mjwarp;
+
+import std.algorithm : min, max;
+import std.bitmanip : littleEndianToNative, nativeToLittleEndian;
+import std.conv : to;
+import std.exception : enforce;
+import std.file : read, write;
+import std.process : Pid, Pipe, pipe, spawnProcess, wait;
+import std.stdio;
+
+import dlib.math.vector;
+
+import frame.frame : Frame, Node, Beam, Anchor, AnchorKind, asBeam,
+    origin, frameUp = up, frameForward = forward, frameRight = right,
+    heightOf;
+import frame.cockpit : cockpitMass, cockpitInertia;
+import physics_world.car : Buggy, canDrive;
+import physics_world.physics : wheelRadius, wheelInnerRadius, wheelWidth,
+    wheelDensity, beamDensity, steerNodeIndex, placedFrame, RunOutcome;
+import physics_world.wheel : wheelAxle;
+import physics_world.terrain : TerrainConfig, terrainHeightAt;
+
+enum uint mjMagic = 0x42574A4D;  // "MJWB"
+enum uint mjMaxBeams = 64;
+enum uint mjMaxWheels = 6;
+enum uint mjHfieldRows = 193;
+enum uint mjHfieldCols = 193;
+enum float mjHfieldExtent = 48.0f;
+
+/// Итог одного заезда из воркера, в том же смысле, что PhysicsResult.
+struct MjRunResult
+{
+    float score;
+    double distance;
+    double reachTime;
+    uint wheels;
+    uint beams;
+    uint outcome;
+    bool survived;
+}
+
+private void putU32(ref ubyte[] b, uint v)
+{
+    b ~= nativeToLittleEndian(v);
+}
+
+private void putF32(ref ubyte[] b, float v)
+{
+    b ~= nativeToLittleEndian(v);
+}
+
+private void putVec3(ref ubyte[] b, Vector3f v)
+{
+    putF32(b, v.x);
+    putF32(b, v.y);
+    putF32(b, v.z);
+}
+
+private float tyreMass(float r)
+{
+    const float ir = wheelInnerRadius * r / wheelRadius;
+    const float w = wheelWidth * r / wheelRadius;
+    return cast(float)(wheelDensity * 3.14159265f * (r * r - ir * ir) * w);
+}
+
+/// Масса, ЦМ и главные моменты инерции монолитной рамы вместе с кабиной.
+/// Те же формулы, что в BuggyPhysics.buildFrame для мастер-тела.
+private void frameMassProperties(const Frame f, out Vector3f comTotal,
+    out float totalMassC, out Vector3f inertia, out bool steered)
+{
+    float totalMass = 0.0f;
+    Vector3f sumM = Vector3f(0.0f, 0.0f, 0.0f);
+    foreach (i, b; f.beams)
+    {
+        const Beam beam = asBeam(b);
+        if (beam is null)
+            continue;
+        const Vector3f a = f.nodes[beam.a].pos;
+        const Vector3f c = f.nodes[beam.b].pos;
+        const float len = (c - a).length;
+        if (len < 1e-5f)
+            continue;
+        const float m = cast(float)(beamDensity * 3.14159265f
+            * beam.radius * beam.radius * len);
+        totalMass += m;
+        sumM += (a + c) * 0.5f * m;
+    }
+    if (totalMass <= 0.0f)
+        totalMass = 1.0f;
+    const Vector3f com = sumM / totalMass;
+    const Vector3f comCabin = f.nodes[0].pos;
+    totalMassC = totalMass + cockpitMass;
+    comTotal = (sumM + comCabin * cockpitMass) / totalMassC;
+
+    Vector3f minP = Vector3f(float.max, float.max, float.max);
+    Vector3f maxP = Vector3f(-float.max, -float.max, -float.max);
+    foreach (n; f.nodes)
+    {
+        const Vector3f p = n.pos;
+        minP.x = min(minP.x, p.x);
+        minP.y = min(minP.y, p.y);
+        minP.z = min(minP.z, p.z);
+        maxP.x = max(maxP.x, p.x);
+        maxP.y = max(maxP.y, p.y);
+        maxP.z = max(maxP.z, p.z);
+    }
+    const Vector3f box = maxP - minP;
+    const float width = max(box.x, 0.05f);
+    const float length = max(box.y, 0.05f);
+    const float height = max(box.z, 0.05f);
+
+    const Vector3f dFrame = com - comTotal;
+    const Vector3f dCabin = comCabin - comTotal;
+    const float iWidthFrame = (length * length + height * height) / 3.0f
+        * totalMass + totalMass * (dFrame.y * dFrame.y + dFrame.z * dFrame.z);
+    const float iLengthFrame = (width * width + height * height) / 3.0f
+        * totalMass + totalMass * (dFrame.x * dFrame.x + dFrame.z * dFrame.z);
+    const float iHeightFrame = (width * width + length * length) / 3.0f
+        * totalMass + totalMass * (dFrame.x * dFrame.x + dFrame.y * dFrame.y);
+
+    const float Mc = cockpitMass;
+    const float iWidthCabin = cockpitInertia.x
+        + Mc * (dCabin.y * dCabin.y + dCabin.z * dCabin.z);
+    const float iLengthCabin = cockpitInertia.y
+        + Mc * (dCabin.x * dCabin.x + dCabin.z * dCabin.z);
+    const float iHeightCabin = cockpitInertia.z
+        + Mc * (dCabin.x * dCabin.x + dCabin.y * dCabin.y);
+
+    inertia = Vector3f(iWidthFrame + iWidthCabin,
+        iLengthFrame + iLengthCabin, iHeightFrame + iHeightCabin);
+
+    // Рулевая сборка пока не выделена в отдельное тело MJWarp: помечаем,
+    // чтобы воркер не применял неверную модель к рулевым особям.
+    steered = false;
+    if (steerNodeIndex < f.nodes.length)
+        foreach (b; f.beams)
+        {
+            const Beam beam = asBeam(b);
+            if (beam is null)
+                continue;
+            if (beam.a != steerNodeIndex && beam.b != steerNodeIndex)
+                continue;
+            const size_t other = beam.a == steerNodeIndex ? beam.b : beam.a;
+            if (other < f.nodes.length
+                && dot(f.nodes[other].pos - f.nodes[steerNodeIndex].pos,
+                    frameForward) > 0.0f)
+                steered = true;
+        }
+}
+
+/**
+ * Собрать входной пакет для воркера. Порядок полей жёстко совпадает с
+ * `tools/mjwarp/worker.py`.
+ */
+void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
+    const TerrainConfig tcfg)
+{
+    enforce(buggies.length <= 100, "в MJWarp-батче не больше 100 особей");
+
+    ubyte[] b;
+    b.reserve(1024 * 1024);
+    putU32(b, mjMagic);
+    putU32(b, cast(uint) buggies.length);
+    putF32(b, cast(float) seconds);
+    putU32(b, mjMaxBeams);
+    putU32(b, mjMaxWheels);
+    putU32(b, mjHfieldRows);
+    putU32(b, mjHfieldCols);
+    putF32(b, mjHfieldExtent);
+
+    foreach (buggy; buggies)
+    {
+        const Frame f = buggy.frame;
+        enforce(f.nodes.length > 0, "пустой каркас в MJWarp-батче");
+
+        float minX = float.max, minY = float.max, minZ = float.max;
+        float maxX = -float.max, maxY = -float.max, maxZ = -float.max;
+        foreach (n; f.nodes)
+        {
+            minX = min(minX, n.pos.x);
+            minY = min(minY, n.pos.y);
+            minZ = min(minZ, n.pos.z);
+            maxX = max(maxX, n.pos.x);
+            maxY = max(maxY, n.pos.y);
+            maxZ = max(maxZ, n.pos.z);
+        }
+        const Vector3f minP = Vector3f(minX, minY, minZ);
+        const Vector3f maxP = Vector3f(maxX, maxY, maxZ);
+
+        float minBottom = float.max;
+        foreach (a; f.anchors)
+            minBottom = min(minBottom, heightOf(f.nodes[a.node].pos) - a.radius);
+        const float dz = (minBottom < float.max) ? 0.15f - minBottom : 0.0f;
+        const Vector3f place = Vector3f(-(minX + maxX) * 0.5f,
+            -(minY + maxY) * 0.5f, dz);
+
+        Vector3f com;
+        float mass;
+        Vector3f inertia;
+        bool steered;
+        frameMassProperties(f, com, mass, inertia, steered);
+
+        putVec3(b, place);
+        putVec3(b, com);
+        putF32(b, mass);
+        putVec3(b, inertia);
+        putF32(b, f.motorPower);
+        putU32(b, canDrive(f) ? 1 : 0);
+        putU32(b, steered ? 1 : 0);
+        putU32(b, cast(uint) f.beams.length);
+        putU32(b, cast(uint) f.anchors.length);
+        putVec3(b, minP);
+        putVec3(b, maxP);
+
+        foreach (i; 0 .. mjMaxBeams)
+        {
+            Vector3f center = Vector3f(0, 0, -100);
+            Vector3f dir = Vector3f(0, 0, 1);
+            float rad = 1e-4f, halfLen = 1e-4f;
+            if (i < f.beams.length)
+            {
+                const Beam beam = asBeam(f.beams[i]);
+                if (beam !is null && beam.a < f.nodes.length
+                    && beam.b < f.nodes.length)
+                {
+                    const Vector3f a = f.nodes[beam.a].pos;
+                    const Vector3f c = f.nodes[beam.b].pos;
+                    const Vector3f d = c - a;
+                    const float len = d.length;
+                    if (len > 1e-5f)
+                    {
+                        center = (a + c) * 0.5f;
+                        dir = d / len;
+                        rad = beam.radius;
+                        halfLen = 0.5f * len;
+                    }
+                }
+            }
+            putVec3(b, center);
+            putVec3(b, dir);
+            putF32(b, rad);
+            putF32(b, halfLen);
+        }
+
+        foreach (i; 0 .. mjMaxWheels)
+        {
+            Vector3f pos = Vector3f(0, 0, -100);
+            Vector3f axle = Vector3f(0, 0, 1);
+            float r = wheelRadius, width = wheelWidth, wm = 0.1f;
+            float axial = 0.1f, perp = 0.1f;
+            uint motor = 0, active = 0;
+            if (i < f.anchors.length && f.anchors[i].node < f.nodes.length)
+            {
+                const Anchor a = f.anchors[i];
+                pos = f.nodes[a.node].pos;
+                axle = wheelAxle(frameForward, frameUp, pos);
+                r = a.radius;
+                const float scale = r / wheelRadius;
+                width = wheelWidth * scale;
+                const float ir = wheelInnerRadius * scale;
+                wm = tyreMass(r);
+                const float r2 = r * r, ri2 = ir * ir, h2 = width * width;
+                perp = (3.0f * (r2 + ri2) + h2) / 12.0f * wm;
+                axial = 0.5f * (r2 + ri2) * wm;
+                motor = (a.kind == AnchorKind.motorWheel) ? 1 : 0;
+                active = 1;
+            }
+            putVec3(b, pos);
+            putVec3(b, axle);
+            putF32(b, r);
+            putF32(b, width);
+            putF32(b, wm);
+            putF32(b, axial);
+            putF32(b, perp);
+            putU32(b, motor);
+            putU32(b, active);
+        }
+    }
+
+    // Рельеф: одна общая сетка на все миры, та же аналитическая поверхность.
+    const float cell = mjHfieldExtent / (mjHfieldRows - 1);
+    foreach (row; 0 .. mjHfieldRows)
+        foreach (col; 0 .. mjHfieldCols)
+        {
+            const Vector3f p = origin
+                + frameForward * (cast(float) row * cell - 0.5f * mjHfieldExtent)
+                + frameRight * (cast(float) col * cell - 0.5f * mjHfieldExtent);
+            putF32(b, terrainHeightAt(tcfg, p));
+        }
+
+    write(path, b);
+}
+
+private uint getU32(const(ubyte)[] raw, size_t off)
+{
+    ubyte[4] v;
+    v[] = raw[off .. off + 4];
+    return littleEndianToNative!uint(v);
+}
+
+private float getF32(const(ubyte)[] raw, size_t off)
+{
+    ubyte[4] v;
+    v[] = raw[off .. off + 4];
+    return littleEndianToNative!float(v);
+}
+
+private double getF64(const(ubyte)[] raw, size_t off)
+{
+    ubyte[8] v;
+    v[] = raw[off .. off + 8];
+    return littleEndianToNative!double(v);
+}
+
+/// Прочитать итоги воркера.
+MjRunResult[] readMjWarpResults(string path)
+{
+    const ubyte[] raw = cast(const(ubyte)[]) read(path);
+    enforce(raw.length >= 4, "пустой файл итогов MJWarp");
+    size_t off = 0;
+    const uint n = getU32(raw, off);
+    off += 4;
+    enforce(n <= 100 && raw.length == 4 + n * 36,
+        "неверный размер файла итогов MJWarp");
+    auto res = new MjRunResult[n];
+    foreach (i; 0 .. n)
+    {
+        res[i].score = getF32(raw, off);
+        res[i].distance = getF64(raw, off + 4);
+        res[i].reachTime = getF64(raw, off + 12);
+        res[i].wheels = getU32(raw, off + 20);
+        res[i].beams = getU32(raw, off + 24);
+        res[i].outcome = getU32(raw, off + 28);
+        res[i].survived = cast(bool) getU32(raw, off + 32);
+        off += 36;
+    }
+    return res;
+}
+
+/// Код исхода из воркера в RunOutcome.
+RunOutcome mjOutcome(uint code)
+{
+    switch (code)
+    {
+        case 1: return RunOutcome.rolledOver;
+        case 2: return RunOutcome.stalled;
+        case 3: return RunOutcome.offCourse;
+        case 4: return RunOutcome.beamGround;
+        case 5: return RunOutcome.wheelUnderground;
+        default: return RunOutcome.none;
+    }
+}
+
+/// Постоянный воркер: один CUDA-граф на все поколения, без JIT на каждом.
+private final class MjWarpServer
+{
+    Pipe toWorker;
+    Pipe fromWorker;
+    Pid pid;
+
+    this(string worker, string inPath, string outPath)
+    {
+        toWorker = pipe();
+        fromWorker = pipe();
+        pid = spawnProcess(["python3", worker, "--serve", inPath, outPath],
+            toWorker.readEnd, fromWorker.writeEnd, std.stdio.stderr);
+        toWorker.readEnd.close();
+        fromWorker.writeEnd.close();
+    }
+
+    void run()
+    {
+        import std.string : strip;
+        toWorker.writeEnd.writeln("RUN");
+        toWorker.writeEnd.flush();
+        bool ok = false;
+        try
+        {
+            while (true)
+            {
+                const string line = fromWorker.readEnd.readln().strip;
+                if (line.length == 0 || line == "MJWARP_OK")
+                {
+                    ok = line == "MJWARP_OK";
+                    break;
+                }
+            }
+        }
+        catch (Exception)
+        {}
+        enforce(ok, "воркер MJWarp закрыл канал без ответа");
+    }
+
+    ~this()
+    {
+        try
+        {
+            toWorker.writeEnd.writeln("QUIT");
+            toWorker.writeEnd.flush();
+        }
+        catch (Exception)
+        {}
+        wait(pid);
+    }
+}
+
+private __gshared MjWarpServer server_;
+
+/// Запустить пакет на GPU-воркере; воркер живёт до выхода процесса D.
+MjRunResult[] runMjWarpBatch(const Buggy[] buggies, double seconds,
+    const TerrainConfig tcfg, string workDir = "/var/tmp/opencode")
+{
+    import std.file : mkdirRecurse;
+    mkdirRecurse(workDir);
+    const string inPath = workDir ~ "/mjwarp_in.bin";
+    const string outPath = workDir ~ "/mjwarp_out.bin";
+    writeMjWarpBatch(inPath, buggies, seconds, tcfg);
+    if (server_ is null)
+    {
+        enum string srcPath = __FILE__;
+        enum size_t rootLen = srcPath.length - "source/physics_world/mjwarp.d".length;
+        static assert(srcPath[rootLen .. $] == "source/physics_world/mjwarp.d");
+        const string worker = srcPath[0 .. rootLen] ~ "tools/mjwarp/worker.py";
+        server_ = new MjWarpServer(worker, inPath, outPath);
+    }
+    server_.run();
+    return readMjWarpResults(outPath);
+}
