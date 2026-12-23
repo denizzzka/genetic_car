@@ -905,7 +905,10 @@ class Session:
             dist = float(far[w])
             rt = float(reach[w])
             score = 0.0
-            if dist > 0.0 and rt > 0.0:
+            out_code = int(outcome[w])
+            # Ворота зачёта как в CPU-фитнесе: не проехал 2 тайла (16 м)
+            # или развалился (балка/колесо под землёй) - счёт 0.
+            if dist >= 16.0 and out_code not in (4, 5):
                 corridor = 1.0 / (1.0 + max(0.0, float(lat[w]) - 2.0) * 0.1)
                 v_norm = (dist / max(rt, 1.0)) / PHYSICS_NOMINAL_SPEED
                 score = min(PHYSICS_SPEED_CAP,
