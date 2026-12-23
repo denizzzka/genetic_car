@@ -39,6 +39,7 @@ private struct HeadlessOptions
     string loadRunPath;
     string dumpFramePath;
     string dumpJoltPath;
+    bool eliteStats;
     double dumpSeconds = 30.0;
 }
 
@@ -93,6 +94,9 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-dump-jolt", "--dump-jolt":
                 if (i + 1 < args.length)
                     opt.dumpJoltPath = args[++i];
+                break;
+            case "-elite-stats", "--elite-stats":
+                opt.eliteStats = true;
                 break;
             case "-dump-seconds", "--dump-seconds":
                 if (i + 1 < args.length)
@@ -155,6 +159,30 @@ private void runHeadless(const HeadlessOptions opt)
             timing.toPhases(), now / 1000.0,
             cfg.logStats ? " | " ~ stats.line() : "");
         prev = now;
+    }
+    if (opt.eliteStats)
+    {
+        import std.algorithm : sort, min, max;
+        auto ranked = cur.dup;
+        ranked.sort!((a, b) => a.fitness > b.fitness);
+        writefln("ELITES gen=%d eliteCount=%d best=%.4f mean=%.4f",
+            opt.generations, eliteCount(cur), bestFitness(cur), meanFitness(cur));
+        foreach (i; 0 .. min(10, ranked.length))
+        {
+            auto e = ranked[i];
+            auto f = placedFrame(e.frame.get);
+            vec3 mn = vec3(float.max), mx = vec3(-float.max);
+            foreach (n; f.nodes)
+            {
+                mn.x = min(mn.x, n.pos.x); mn.y = min(mn.y, n.pos.y); mn.z = min(mn.z, n.pos.z);
+                mx.x = max(mx.x, n.pos.x); mx.y = max(mx.y, n.pos.y); mx.z = max(mx.z, n.pos.z);
+            }
+            float rmin = float.max, rmax = 0.0f;
+            foreach (a; f.anchors) { rmin = min(rmin, a.radius); rmax = max(rmax, a.radius); }
+            writefln("  #%2d fit=%.4f size=(%.2f,%.2f,%.2f) nodes=%d beams=%d wheels=%d r=[%.2f..%.2f] power=%.1f",
+                i, e.fitness, mx.x-mn.x, mx.y-mn.y, mx.z-mn.z,
+                f.nodes.length, f.beams.length, f.anchors.length, rmin, rmax, f.motorPower);
+        }
     }
     writefln("headless done: %d поколений, seed %d", opt.generations, opt.seed);
 }
