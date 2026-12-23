@@ -297,7 +297,7 @@ interface PhysWorld
 
 /// Создать мир выбранного движка. Само имя движка здесь не упоминается: его
 /// выбирает `physics_world.engineselect` (флаг `--engine`), а бэкенды —
-/// `physics_world.engine_jolt` и `physics_world.engine_newton` — лежат по
+/// `physics_world.engine_jolt` и `physics_world.engine_mjwarp` — лежат по
 /// сторонам и не знают друг о друге.
 static import physics_world.engineselect;
 
