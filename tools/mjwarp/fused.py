@@ -540,7 +540,7 @@ def fused_step(
     q_steer = qaxis(s_axis, theta)
     q_front = qmul(q_steer, q)
     xpos[w, worker.B_STEER] = pivot_w
-    xquat[w, worker.B_STEER] = q_steer
+    xquat[w, worker.B_STEER] = q_front
     cvel[w, worker.B_STEER] = wp.spatial_vector(
         omega + omega_steer * s_axis, vcom + wp.cross(omega, pivot_w - com_world))
     for i in range(MAX_WHEELS):
