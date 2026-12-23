@@ -563,8 +563,11 @@ def fused_step(
         w_vel = vcom + wp.cross(omega, center - com_world)
         if is_sw:
             w_vel += wp.cross(omega_steer * s_axis, center - pivot_w)
+        axle_local = wp.normalize(wp.vec3(
+            wheel_axle[w, i, 0], wheel_axle[w, i, 1], wheel_axle[w, i, 2]))
+        spin_angle = qpos[w, worker.Q_SW + i if is_sw else worker.Q_FW + i]
         xpos[w, bid] = center
-        xquat[w, bid] = parent_q
+        xquat[w, bid] = qmul(parent_q, qaxis(axle_local, spin_angle))
         cvel[w, bid] = wp.spatial_vector(w_ang, w_vel)
     m_step[w] = step + 1
 
