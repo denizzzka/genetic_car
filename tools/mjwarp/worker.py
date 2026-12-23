@@ -58,9 +58,9 @@ FRICTION_K_LAT = 5000.0
 # Предел момента привод/антипробуксовки под пружинные контакты, рад/с².
 # Жёсткий предел 3000 из PGS-модели при мягком контакте срывает колёса
 # в автоколебания и опрокидывает раму.
-MJ_MAX_WHEEL_ANG_ACCEL = 20.0
+MJ_MAX_WHEEL_ANG_ACCEL = 100.0
 
-# Индексы тел/суставов/геомов канонической модели (-depth-first XML).
+# Индексы тел/суставов/геомов канонической модели (mujoco.mj_name2id).
 B_FRAME = 1
 B_STEER = 2
 B_SW = 3
@@ -144,6 +144,11 @@ def load_batch(path):
     hfield = np.array(struct.unpack_from("<" + "f" * (nrow * ncol), b, off),
                       dtype=np.float32).reshape(nrow, ncol)
     return nworld, seconds, nrow, ncol, extent, worlds, hfield
+
+
+def quat_xyzw(q_wxyz):
+    w, x, y, z = q_wxyz
+    return (x, y, z, w)
 
 
 def quat_from_z_to(axis):
@@ -290,6 +295,7 @@ def build_kernel():
         p_beam_rad: wp.array2d[float],
         p_beam_body: wp.array2d[int],
         p_wheel_sw: wp.array2d[int],
+        p_axle: wp.array2d[wp.vec3],
         m_farthest: wp.array1d[float],
         m_reach_time: wp.array1d[float],
         m_stall: wp.array1d[float],
@@ -401,14 +407,19 @@ def build_kernel():
             if pen > 0.0:
                 pc = wp.vec3(center.x, center.y, h)
                 arm = pc - xipos[w, bid]
-                cv = cvel[w, bid]
-                vel = wp.spatial_bottom(cv) + wp.cross(wp.spatial_top(cv), arm)
+                # cvel - скорость COM поддерева и включает орбитальный член от
+                # вращения колеса; для контакта нужна скорость ступицы из qvel рамы.
+                lin = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
+                ang = wp.vec3(qvel[w, 3], qvel[w, 4], qvel[w, 5])
+                vel = lin + wp.cross(ang, center - root)
                 vn = wp.dot(vel, n)
                 fn = wp.max(0.0, CONTACT_K * pen - CONTACT_D * vn)
-                vt = vel - n * vn
-                axle = rot_vec_quat(wp.vec3(0.0, 0.0, 1.0), xquat[w, bid])
+                parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
+                axle = rot_vec_quat(p_axle[w, i], parent_q)
                 t_roll = wp.normalize(wp.cross(n, axle))
                 t_lat = wp.cross(n, t_roll)
+                # Скорость пятна контакта: скорость ступицы плюс окружная от спина.
+                vt = vel - n * vn - r * spin * t_roll
                 cap = FRICTION_MU * fn
                 f_roll = wp.clamp(-FRICTION_K_LONG * wp.dot(vt, t_roll), -cap, cap)
                 f_lat = wp.clamp(-FRICTION_K_LAT * wp.dot(vt, t_lat), -cap, cap)
@@ -435,6 +446,7 @@ PARAM_TYPES = {
     "p_can_drive": wp.int32, "p_steered": wp.int32,
     "p_beam_c": wp.vec3, "p_beam_dir": wp.vec3, "p_beam_half": float,
     "p_beam_rad": float, "p_beam_body": wp.int32, "p_wheel_sw": wp.int32,
+    "p_axle": wp.vec3,
 }
 
 
@@ -462,9 +474,9 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     geom_size = np.zeros((nworld, ngeom, 3), dtype=np.float32)
     geom_friction = np.tile(mjm.geom_friction, (nworld, 1, 1)).astype(np.float32)
 
-    body_quat[:, :, 0] = 1.0
-    body_iquat[:, :, 0] = 1.0
-    geom_quat[:, :, 0] = 1.0
+    body_quat[:, :, 3] = 1.0
+    body_iquat[:, :, 3] = 1.0
+    geom_quat[:, :, 3] = 1.0
 
     p_axial = np.zeros((nworld, MAX_WHEELS), dtype=np.float32)
     p_radius = np.zeros((nworld, MAX_WHEELS), dtype=np.float32)
@@ -482,6 +494,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     p_beam_body[:, :MAX_BEAMS] = B_FRAME
     p_beam_body[:, MAX_BEAMS:] = B_STEER
     p_wheel_sw = np.zeros((nworld, MAX_WHEELS), dtype=np.int32)
+    p_axle = np.zeros((nworld, MAX_WHEELS, 3), dtype=np.float32)
 
     for w, world in enumerate(worlds):
         place = np.array(world["place"], dtype=np.float32)
@@ -556,7 +569,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             p_axial[w, i] = axial
             p_radius[w, i] = r
             p_motor[w, i] = motor
-            p_drive_sign[w, i] = -1.0 if axle[0] < 0.0 else 1.0
+            p_drive_sign[w, i] = -1.0 if axle[0] > 0.0 else 1.0
             is_sw = bool(steered and pos[1] < -0.9)
             p_wheel_sw[w, i] = 1 if is_sw else 0
             (used_sw if is_sw else used_fw).add(i)
@@ -568,8 +581,12 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             wpos = np.array(pos, dtype=np.float32)
             ax = np.array(axle, dtype=np.float32)
             ax /= max(np.linalg.norm(ax), 1e-9)
+            p_axle[w, i] = ax
+            q_axle = quat_xyzw(quat_from_z_to(ax))
             body_pos[w, bid] = wpos - parent
-            body_quat[w, bid] = quat_from_z_to(ax)
+            body_quat[w, bid] = (0.0, 0.0, 0.0, 1.0)
+            body_iquat[w, bid] = q_axle
+            geom_quat[w, G_SW + i if is_sw else G_FW + i] = q_axle
             body_mass[w, bid] = wm
             body_inertia[w, bid] = (perp, perp, axial)
             jnt_pos[w, jid] = (0, 0, 0)
@@ -622,7 +639,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
         p_can_drive=p_can_drive, p_steered=p_steered,
         p_beam_c=p_beam_c, p_beam_dir=p_beam_dir, p_beam_half=p_beam_half,
         p_beam_rad=p_beam_rad, p_beam_body=p_beam_body,
-        p_wheel_sw=p_wheel_sw,
+        p_wheel_sw=p_wheel_sw, p_axle=p_axle,
     )
     out = {}
     for key, arr in numpy_params.items():
@@ -661,7 +678,7 @@ class Session:
                     "p_axial", "p_radius", "p_drive_sign", "p_motor", "p_active",
                     "p_power", "p_can_drive", "p_steered", "p_beam_c",
                     "p_beam_dir", "p_beam_half", "p_beam_rad", "p_beam_body",
-                    "p_wheel_sw")],
+                    "p_wheel_sw", "p_axle")],
                 *self.metrics,
                 nrow, ncol, extent, seconds, DT,
             ])
@@ -756,6 +773,7 @@ class Session:
         d = self.d
         xpos = d.xpos.numpy()[0]
         xquat = d.xquat.numpy()[0]
+        geom_xquat = d.geom_xquat.numpy()[0]
         xvel = d.cvel.numpy()[0]
         p_active = self.params["p_active"].numpy()[0]
         p_sw = self.params["p_wheel_sw"].numpy()[0]
@@ -765,9 +783,11 @@ class Session:
         out += struct.pack("<3f", *xvel[B_FRAME][3:6])
         out += struct.pack("<3f", *xvel[B_FRAME][:3])
         for i in range(MAX_WHEELS):
-            bid = B_SW + i if p_sw[i] == 1 else B_FW + i
+            is_sw = p_sw[i] == 1
+            bid = B_SW + i if is_sw else B_FW + i
+            g = G_SW + i if is_sw else G_FW + i
             active = int(p_active[i])
-            out += struct.pack("<I3f4f3f", active, *xpos[bid], *xquat[bid],
+            out += struct.pack("<I3f4f3f", active, *xpos[bid], *geom_xquat[g],
                                *xvel[bid][3:6])
         out += struct.pack("<6f", float(self.metrics[0].numpy()[0]),
                            float(self.metrics[1].numpy()[0]),

@@ -508,6 +508,7 @@ MjLiveSnapshot mjLiveStep(uint nsteps)
     {
         const ubyte[16] v = raw[off .. off + 16];
         off += 16;
+        // d.xquat / d.geom_xquat отдают (w, x, y, z), dlib.Quaternionf - (x, y, z, w).
         const float w = littleEndianToNative!float(v[0 .. 4]);
         return Quaternionf(littleEndianToNative!float(v[4 .. 8]),
             littleEndianToNative!float(v[8 .. 12]),
