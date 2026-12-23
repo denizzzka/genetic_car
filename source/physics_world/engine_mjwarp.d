@@ -155,7 +155,8 @@ final class MjWarpWorld : PhysWorld
     private void applySnapshot(const MjLiveSnapshot s)
     {
         snap_ = s;
-        // Ось колеса в MuJoCo - локальный Z, в меше и модели D - локальный Y.
+        // Ось колеса в MuJoCo - локальный Z геома, в меше и модели D - локальный Y.
+        // dlib.Quaternionf задаётся как (x, y, z, w): поворот +90° вокруг X.
         Quaternionf wheelAxisFix =
             Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
 

@@ -31,9 +31,17 @@ import physics_world.terrain : TerrainConfig, terrainHeightAt;
 enum uint mjMagic = 0x42574A4D;  // "MJWB"
 enum uint mjMaxBeams = 64;
 enum uint mjMaxWheels = 6;
-enum uint mjHfieldRows = 513;
-enum uint mjHfieldCols = 513;
-enum float mjHfieldExtent = 128.0f;
+uint mjHfieldRows()
+{
+    import std.process : environment;
+    return environment.get("MJWARP_HFIELD_ROWS", "513").to!uint;
+}
+
+float mjHfieldExtent()
+{
+    import std.process : environment;
+    return environment.get("MJWARP_HFIELD_EXTENT", "128.0").to!float;
+}
 
 /// Итог одного заезда из воркера, в том же смысле, что PhysicsResult.
 struct MjRunResult
@@ -172,9 +180,10 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
     putF32(b, cast(float) seconds);
     putU32(b, mjMaxBeams);
     putU32(b, mjMaxWheels);
-    putU32(b, mjHfieldRows);
-    putU32(b, mjHfieldCols);
-    putF32(b, mjHfieldExtent);
+    const uint rows = mjHfieldRows();
+    putU32(b, rows);
+    putU32(b, rows);
+    putF32(b, mjHfieldExtent());
 
     foreach (buggy; buggies)
     {
@@ -286,15 +295,29 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
     }
 
     // Рельеф: одна общая сетка на все миры, та же аналитическая поверхность.
-    const float cell = mjHfieldExtent / (mjHfieldRows - 1);
-    foreach (row; 0 .. mjHfieldRows)
-        foreach (col; 0 .. mjHfieldCols)
+    const uint gridRows = mjHfieldRows();
+    const float extent = mjHfieldExtent();
+    const float cell = extent / (gridRows - 1);
+    foreach (row; 0 .. gridRows)
+        foreach (col; 0 .. gridRows)
         {
             const Vector3f p = origin
-                + frameForward * (cast(float) row * cell - 0.5f * mjHfieldExtent)
-                + frameRight * (cast(float) col * cell - 0.5f * mjHfieldExtent);
+                + frameForward * (cast(float) row * cell - 0.5f * extent)
+                + frameRight * (cast(float) col * cell - 0.5f * extent);
             putF32(b, terrainHeightAt(tcfg, p));
         }
+
+    // Полилиния маршрута с шагом 1 м по дуге: руль в GPU-ядре считает
+    // ту же проекцию и прицел, что и физика Jolt.
+    import physics_world.route : Route, fixedRoute, ensureRouteAhead;
+    Route route = fixedRoute();
+    ensureRouteAhead(route, 400.0f);
+    putU32(b, cast(uint) route.points.length);
+    foreach (p; route.points)
+    {
+        putF32(b, p.x);
+        putF32(b, p.y);
+    }
 
     write(path, b);
 }

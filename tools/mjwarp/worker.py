@@ -44,8 +44,9 @@ BEAM_GROUND_EPS = 0.05
 WHEEL_BELOW = -0.1
 PHYSICS_NOMINAL_SPEED = 4.0
 PHYSICS_SPEED_CAP = 2.0
-STEER_GAIN = 1.2
-STEER_LIMIT_RAD = 0.5
+ROUTE_MAX_LATERAL = 4.0
+STEER_GAIN = 1.0
+STEER_LIMIT_RAD = 0.25 * 3.14159265
 LOOKAHEAD_BASE = 2.0
 LOOKAHEAD_PER_SPEED = 0.15
 
@@ -53,12 +54,10 @@ LOOKAHEAD_PER_SPEED = 0.15
 CONTACT_K = 40000.0
 CONTACT_D = 800.0
 FRICTION_MU = 0.7
-FRICTION_K_LONG = 5000.0
+FRICTION_K_LONG = 14.0
 FRICTION_K_LAT = 5000.0
-# Предел момента привод/антипробуксовки под пружинные контакты, рад/с².
-# Жёсткий предел 3000 из PGS-модели при мягком контакте срывает колёса
-# в автоколебания и опрокидывает раму.
-MJ_MAX_WHEEL_ANG_ACCEL = 100.0
+# Предел момента привод/антипробуксовки, рад/с² (совпадает с PGS-моделью).
+MJ_MAX_WHEEL_ANG_ACCEL = 3000.0
 
 # Индексы тел/суставов/геомов канонической модели (mujoco.mj_name2id).
 B_FRAME = 1
@@ -143,7 +142,11 @@ def load_batch(path):
 
     hfield = np.array(struct.unpack_from("<" + "f" * (nrow * ncol), b, off),
                       dtype=np.float32).reshape(nrow, ncol)
-    return nworld, seconds, nrow, ncol, extent, worlds, hfield
+    off += 4 * nrow * ncol
+    nroute = u32()
+    route = np.array(struct.unpack_from("<" + "f" * (2 * nroute), b, off),
+                     dtype=np.float32).reshape(nroute, 2)
+    return nworld, seconds, nrow, ncol, extent, worlds, hfield, route
 
 
 def quat_xyzw(q_wxyz):
@@ -191,7 +194,9 @@ def build_model(nrow, ncol, extent, nworld):
     for i in range(MAX_BEAMS):
         mass = ' mass="1"' if i == 0 else ''
         xml.append(f'      <geom name="fb{i}" type="capsule" size="0.0001 0.0001" contype="0" conaffinity="0"{mass}/>\n')
-    xml.append('      <body name="steer">\n        <joint name="steer" type="hinge" axis="0 0 1"/>\n')
+    xml.append('      <body name="steer">\n'
+               '        <joint name="steer" type="hinge" axis="0 0 1" limited="true" '
+               f'range="{-STEER_LIMIT_RAD:.6f} {STEER_LIMIT_RAD:.6f}"/>\n')
     for i in range(MAX_STEER_BEAMS):
         mass = ' mass="1"' if i == 0 else ''
         xml.append(f'        <geom name="sb{i}" type="capsule" size="0.0001 0.0001" contype="0" conaffinity="0"{mass}/>\n')
@@ -221,6 +226,7 @@ def build_model(nrow, ncol, extent, nworld):
         "body_invweight0": nworld,
         "jnt_pos": nworld,
         "jnt_axis": nworld,
+        "jnt_range": nworld,
         "dof_damping": nworld,
         "dof_invweight0": nworld,
         "geom_pos": nworld,
@@ -260,6 +266,38 @@ def height_at(x: float, y: float, hfield: wp.array1d[float],
 
 def build_kernel():
     @wp.func
+    def route_sample(focus: wp.vec2, route: wp.array2d[float],
+                     nroute: int, lookahead: float) -> wp.vec4:
+        best_d2 = float(1e30)
+        best_s = float(0.0)
+        for i in range(nroute - 1):
+            ax = route[i, 0]
+            ay = route[i, 1]
+            dx = route[i + 1, 0] - ax
+            dy = route[i + 1, 1] - ay
+            t = float(((focus.x - ax) * dx + (focus.y - ay) * dy) / max(dx * dx + dy * dy, 1e-6))
+            if t < 0.0:
+                t = 0.0
+            if t > 1.0:
+                t = 1.0
+            px = ax + t * dx
+            py = ay + t * dy
+            d2 = (focus.x - px) * (focus.x - px) + (focus.y - py) * (focus.y - py)
+            if d2 < best_d2:
+                best_d2 = d2
+                best_s = float(i) + t
+        s = best_s + lookahead
+        j = int(s)
+        if j < 0:
+            j = 0
+        if j > nroute - 2:
+            j = nroute - 2
+        u = wp.clamp(s - float(j), 0.0, 1.0)
+        tx = route[j, 0] * (1.0 - u) + route[j + 1, 0] * u
+        ty = route[j, 1] * (1.0 - u) + route[j + 1, 1] * u
+        return wp.vec4(best_s, wp.sqrt(best_d2), tx, ty)
+
+    @wp.func
     def beam_failed(p: wp.vec3, s: wp.vec3, half: float, rad: float,
                     q: wp.quat, root: wp.vec3, hfield: wp.array1d[float],
                     nrow: int, ncol: int, extent: float) -> bool:
@@ -281,6 +319,7 @@ def build_kernel():
         xquat: wp.array2d[wp.quat],
         cvel: wp.array2d[wp.spatial_vector],
         hfield: wp.array1d[float],
+        route: wp.array2d[float],
         p_axial: wp.array2d[float],
         p_radius: wp.array2d[float],
         p_drive_sign: wp.array2d[float],
@@ -307,6 +346,7 @@ def build_kernel():
         nrow: int,
         ncol: int,
         extent: float,
+        nroute: int,
         seconds: float,
         dt: float,
     ):
@@ -321,8 +361,22 @@ def build_kernel():
         step = m_step[w]
         t = float(step) * dt
         root = xpos[w, B_FRAME]
-        prog = -root.y
-        lat = wp.abs(root.x)
+        fsum = wp.vec2(0.0)
+        n_active = 0
+        for i in range(MAX_WHEELS):
+            if p_active[w, i] == 0:
+                continue
+            bid = B_SW + i if p_wheel_sw[w, i] == 1 else B_FW + i
+            center = xpos[w, bid]
+            fsum += wp.vec2(center.x, center.y)
+            n_active += 1
+        if n_active > 0:
+            focus = fsum / float(n_active)
+        else:
+            focus = wp.vec2(root.x, root.y)
+        rs = route_sample(focus, route, nroute, 0.0)
+        prog = rs.x
+        lat = rs.y
         if prog > m_farthest[w]:
             m_farthest[w] = prog
             m_reach_time[w] = t
@@ -345,7 +399,7 @@ def build_kernel():
             m_done[w] = 1
             m_outcome[w] = 2
             return
-        if lat > 5.0:
+        if lat > ROUTE_MAX_LATERAL:
             m_done[w] = 1
             m_outcome[w] = 3
             return
@@ -419,21 +473,41 @@ def build_kernel():
                 t_roll = wp.normalize(wp.cross(n, axle))
                 t_lat = wp.cross(n, t_roll)
                 # Скорость пятна контакта: скорость ступицы плюс окружная от спина.
-                vt = vel - n * vn - r * spin * t_roll
+                vt = vel - n * vn + r * spin * t_roll
                 cap = FRICTION_MU * fn
                 f_roll = wp.clamp(-FRICTION_K_LONG * wp.dot(vt, t_roll), -cap, cap)
                 f_lat = wp.clamp(-FRICTION_K_LAT * wp.dot(vt, t_lat), -cap, cap)
                 force = n * fn + t_roll * f_roll + t_lat * f_lat
                 xfrc_applied[w, bid] = wp.spatial_vector(force, wp.cross(arm, force))
 
-        if p_steered[w] == 1:
+        if p_steered[w] == 1 and n_active > 0:
             lookahead = LOOKAHEAD_BASE + ground_speed * LOOKAHEAD_PER_SPEED
-            desired = wp.clamp(STEER_GAIN * wp.atan2(-root.x,
-                                                     wp.max(lookahead, 0.1)),
+            s = rs.x + lookahead
+            j = int(s)
+            if j < 0:
+                j = 0
+            if j > nroute - 2:
+                j = nroute - 2
+            u = wp.clamp(s - float(j), 0.0, 1.0)
+            target = wp.vec2(route[j, 0] * (1.0 - u) + route[j + 1, 0] * u,
+                             route[j, 1] * (1.0 - u) + route[j + 1, 1] * u)
+            heading = rot_vec_quat(wp.vec3(0.0, -1.0, 0.0), xquat[w, B_FRAME])
+            yaw_heading = wp.atan2(heading.x, -heading.y)
+            yaw_target = wp.atan2(target.x - focus.x, -(target.y - focus.y))
+            alpha = wp.atan2(wp.sin(yaw_target - yaw_heading),
+                             wp.cos(yaw_target - yaw_heading))
+            desired = wp.clamp(STEER_GAIN * alpha,
                                -STEER_LIMIT_RAD, STEER_LIMIT_RAD)
             yaw = qpos[w, Q_STEER]
-            stiffness = 60.0 * (2.0 * 3.14159265 * 4.0)
-            qfrc_applied[w, D_STEER] = stiffness * (desired - yaw) - STEER_DAMPING * qvel[w, D_STEER]
+            # Ограничение скорости по тормозному пути исключает перелёт
+            # руля при насыщении момента привода.
+            inertia = 19.3
+            amax = 300.0 / inertia
+            err = desired - yaw
+            vmax = wp.sqrt(2.0 * amax * wp.abs(err))
+            v_des = wp.sign(err) * wp.min(3.0, vmax)
+            torque = inertia * (v_des - qvel[w, D_STEER]) / dt
+            qfrc_applied[w, D_STEER] = wp.clamp(torque, -300.0, 300.0)
 
         m_step[w] = step + 1
 
@@ -468,6 +542,8 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     body_inertia = np.zeros((nworld, nbody, 3), dtype=np.float32)
     jnt_pos = np.zeros((nworld, njnt, 3), dtype=np.float32)
     jnt_axis = np.tile(mjm.jnt_axis, (nworld, 1, 1)).astype(np.float32)
+    jnt_range = np.tile(mjm.jnt_range, (nworld, 1, 1)).astype(np.float32)
+    jnt_range[:, J_STEER] = (-STEER_LIMIT_RAD, STEER_LIMIT_RAD)
     dof_damping = np.zeros((nworld, nv), dtype=np.float32)
     geom_pos = np.zeros((nworld, ngeom, 3), dtype=np.float32)
     geom_quat = np.zeros((nworld, ngeom, 4), dtype=np.float32)
@@ -569,7 +645,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             p_axial[w, i] = axial
             p_radius[w, i] = r
             p_motor[w, i] = motor
-            p_drive_sign[w, i] = -1.0 if axle[0] > 0.0 else 1.0
+            p_drive_sign[w, i] = 1.0 if axle[0] > 0.0 else -1.0
             is_sw = bool(steered and pos[1] < -0.9)
             p_wheel_sw[w, i] = 1 if is_sw else 0
             (used_sw if is_sw else used_fw).add(i)
@@ -624,6 +700,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     put(m.body_inertia, body_inertia)
     put(m.jnt_pos, jnt_pos)
     put(m.jnt_axis, jnt_axis)
+    m.jnt_range.assign(jnt_range)
     put(m.dof_damping, dof_damping)
     put(m.geom_pos, geom_pos)
     put(m.geom_quat, geom_quat)
@@ -652,11 +729,14 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
 
 
 class Session:
-    def __init__(self, nworld, seconds, nrow, ncol, extent, worlds, hfield):
+    def __init__(self, nworld, seconds, nrow, ncol, extent, worlds, hfield,
+                 route):
         self.nworld = nworld
         self.seconds = seconds
         self.nsteps = int(round(seconds / DT))
         self.nrow, self.ncol, self.extent = nrow, ncol, extent
+        self.nroute = route.shape[0]
+        self.route = wp.array(route, dtype=float)
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
         self.metrics = (
             wp.zeros(nworld, dtype=float),          # farthest
@@ -674,13 +754,14 @@ class Session:
             wp.launch(self.kernel, dim=(nworld,), inputs=[
                 data.qpos, data.qvel, data.qfrc_applied, data.xfrc_applied,
                 data.xpos, data.xipos, data.xquat, data.cvel, model.hfield_data,
+                self.route,
                 *[self.params[k] for k in (
                     "p_axial", "p_radius", "p_drive_sign", "p_motor", "p_active",
                     "p_power", "p_can_drive", "p_steered", "p_beam_c",
                     "p_beam_dir", "p_beam_half", "p_beam_rad", "p_beam_body",
                     "p_wheel_sw", "p_axle")],
                 *self.metrics,
-                nrow, ncol, extent, seconds, DT,
+                nrow, ncol, extent, self.nroute, seconds, DT,
             ])
 
         def reset_metrics():
@@ -704,7 +785,7 @@ class Session:
         self.reset_metrics = reset_metrics
 
     def run(self, in_path, out_path):
-        n_req, seconds, nrow, ncol, extent, worlds, hfield = load_batch(in_path)
+        n_req, seconds, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
         if n_req < self.nworld:
@@ -747,7 +828,7 @@ class Session:
               file=sys.stderr, flush=True)
 
     def live_init(self, in_path):
-        n_req, seconds, nrow, ncol, extent, worlds, hfield = load_batch(in_path)
+        n_req, seconds, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
         assert int(round(seconds / DT)) == self.nsteps
         if n_req < self.nworld:
@@ -812,12 +893,13 @@ def main():
         in_path, out_path = args[0], args[1]
     else:
         in_path, out_path = sys.argv[1:3]
-    nw, sec, nrow, ncol, extent, worlds, hfield = load_batch(in_path)
+    nw, sec, nrow, ncol, extent, worlds, hfield, route = load_batch(in_path)
     if nw < POOL_WORLDS:
         pad = dict(worlds[-1])
         pad["can_drive"] = 0
         worlds = worlds + [pad] * (POOL_WORLDS - nw)
-    session = Session(POOL_WORLDS, sec, nrow, ncol, extent, worlds, hfield)
+    session = Session(POOL_WORLDS, sec, nrow, ncol, extent, worlds, hfield,
+                      route)
     print(f"MJWarp session ready in {time.perf_counter()-t0:.3f}s "
           f"(capture={session.capture_s:.3f}s)", file=sys.stderr, flush=True)
     if not serve:

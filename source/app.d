@@ -39,6 +39,7 @@ private struct HeadlessOptions
     string loadRunPath;
     string dumpFramePath;
     string dumpJoltPath;
+    double dumpSeconds = 30.0;
 }
 
 private HeadlessOptions parseHeadless(string[] args)
@@ -92,6 +93,10 @@ private HeadlessOptions parseHeadless(string[] args)
             case "-dump-jolt", "--dump-jolt":
                 if (i + 1 < args.length)
                     opt.dumpJoltPath = args[++i];
+                break;
+            case "-dump-seconds", "--dump-seconds":
+                if (i + 1 < args.length)
+                    opt.dumpSeconds = to!double(args[++i]);
                 break;
             default:
                 break;
@@ -503,10 +508,11 @@ void main(string[] args)
         auto f = File(early.dumpJoltPath, "w");
         f.writeln("t x y z qw qx qy qz steer dist wy wz minBeamZ fail");
         const double dt = 1.0 / p.updateRate;
-        foreach (step; 0 .. 600)
+        const size_t totalSteps = cast(size_t)(early.dumpSeconds * p.updateRate);
+        foreach (step; 0 .. totalSteps)
         {
             p.step(dt, 1.0f);
-            if (step % 20 == 0 || p.routeArc > 0.0f && step % 20 == 0)
+            if (step % 20 == 0)
             {
                 const vec3 m = p.masterBody.worldPosition;
                 const auto q = p.masterBody.worldRotation;
