@@ -118,7 +118,9 @@ final class MjWarpWorld : PhysWorld
     private MjWarpBody[] bodies_;
     private ContactPair[] emptyContacts_;
     private double simTime_;
-    private bool steerRelCaptured_;
+    private bool relCaptured_;
+    private Vector3f frameRelPos_;
+    private Quaternionf frameRelRot_;
     private Quaternionf steerRelRot_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
@@ -128,7 +130,7 @@ final class MjWarpWorld : PhysWorld
         cfg_ = cfg;
         initialized_ = false;
         simTime_ = 0.0;
-        steerRelCaptured_ = false;
+        relCaptured_ = false;
     }
 
     /// Вердикт GPU-ядра за последний шаг, без догадок на стороне D.
@@ -157,9 +159,10 @@ final class MjWarpWorld : PhysWorld
         Quaternionf wheelAxisFix =
             Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
 
-        // Поворот вилки в D отличается от поворота тела вилки в MuJoCo
-        // фиксированной поправкой сборки: сохраняем её до первого снимка.
-        if (!steerRelCaptured_)
+        // Мастер D стоит в ЦМ рамы, а тело frame в MuJoCo - в начале каркаса;
+        // вилка D имеет собственный базис сборки. Оба смещения неизменны и
+        // захватываются до первого шага.
+        if (!relCaptured_)
         {
             MjWarpBody frameBody, steerBody;
             foreach (b; bodies_)
@@ -173,11 +176,15 @@ final class MjWarpWorld : PhysWorld
                         break;
                     }
                 }
-            Quaternionf gpuSteer = s.steerRot;
+            Quaternionf gpuFrame = s.frameRot;
             if (frameBody !is null && steerBody !is null)
             {
+                frameRelPos_ = gpuFrame.conj.rotate(
+                    frameBody.pos_ - Vector3f(s.framePos.x, s.framePos.y, s.framePos.z));
+                frameRelRot_ = gpuFrame.conj * frameBody.rot_;
+                Quaternionf gpuSteer = s.steerRot;
                 steerRelRot_ = gpuSteer.conj * steerBody.rot_;
-                steerRelCaptured_ = true;
+                relCaptured_ = true;
             }
         }
 
@@ -190,14 +197,15 @@ final class MjWarpWorld : PhysWorld
             {
                 if (masterIdx == 0)
                 {
-                    framePos = Vector3f(s.framePos.x, s.framePos.y, s.framePos.z);
                     frameRot = s.frameRot;
+                    framePos = Vector3f(s.framePos.x, s.framePos.y, s.framePos.z)
+                        + frameRot.rotate(frameRelPos_);
                     b.pos_ = framePos;
-                    b.rot_ = frameRot;
+                    b.rot_ = frameRot * frameRelRot_;
                     b.vel_ = Vector3f(s.frameVel.x, s.frameVel.y, s.frameVel.z);
                     b.angVel_ = Vector3f(s.frameAngVel.x, s.frameAngVel.y, s.frameAngVel.z);
                 }
-                else if (masterIdx == 1 && steerRelCaptured_)
+                else if (masterIdx == 1 && relCaptured_)
                 {
                     Quaternionf gpuSteer = s.steerRot;
                     b.pos_ = Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z);
@@ -325,7 +333,7 @@ final class MjWarpWorld : PhysWorld
         bodies_ = null;
         initialized_ = false;
         simTime_ = 0.0;
-        steerRelCaptured_ = false;
+        relCaptured_ = false;
     }
 
     void dispose()
