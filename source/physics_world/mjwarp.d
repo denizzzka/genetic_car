@@ -560,8 +560,8 @@ bool mjLiveRestore(const ubyte[] image)
         enforce(server_ !is null, "mjwarp live не инициализирован");
         import std.conv : to;
         import std.string : representation;
-        const string reply = server_.commandValue(
-            "LIVE_RESTORE " ~ cast(string) image);
+        const string step = image.length ? cast(string) image : "2000000000";
+        const string reply = server_.commandValue("LIVE_RESTORE " ~ step);
         return reply.length > 0 && reply.to!int >= 0;
     }
 }

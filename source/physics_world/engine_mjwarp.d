@@ -336,12 +336,13 @@ final class MjWarpWorld : PhysWorld
     }
     bool restoreSnapshot(const ubyte[] image)
     {
-        if (!initialized_ || image.length == 0)
+        if (!initialized_)
             return false;
         if (!mjLiveRestore(image))
             return false;
         import std.conv : to;
-        simTime_ = (cast(string) image).to!double / 120.0;
+        if (image.length)
+            simTime_ = (cast(string) image).to!double / 120.0;
         applySnapshot(mjLiveStep(0));
         return true;
     }

@@ -36,7 +36,7 @@ BODY_DAMPING = 0.5
 TIRE_ROLL_DAMPING = 0.2
 STEER_DAMPING = 10.0
 BASE_THROTTLE = 0.7
-WHEEL_SPIN_GAIN = 50.0
+WHEEL_SPIN_GAIN = 100.0
 MAX_WHEEL_ANG_ACCEL = 3000.0
 WHEEL_SPIN_MARGIN = 0.75
 WHEEL_SLIP_RATIO = 0.15
@@ -292,6 +292,34 @@ def build_kernel():
         g1 = terrain_height(e1.x, e1.y, grads)
         return (e0.z - rad < g0 - BEAM_GROUND_EPS) or (e1.z - rad < g1 - BEAM_GROUND_EPS)
 
+    @wp.func
+    def wheel_contact(center: wp.vec3, ipos: wp.vec3, root: wp.vec3,
+                      lin: wp.vec3, ang: wp.vec3, spin: float, r: float,
+                      axle: wp.vec3, grads: wp.array1d[float]) -> wp.spatial_vector:
+        h = terrain_height(center.x, center.y, grads)
+        eps = 0.05
+        hx = (terrain_height(center.x + eps, center.y, grads)
+              - terrain_height(center.x - eps, center.y, grads)) / (2.0 * eps)
+        hy = (terrain_height(center.x, center.y + eps, grads)
+              - terrain_height(center.x, center.y - eps, grads)) / (2.0 * eps)
+        n = wp.normalize(wp.vec3(-hx, -hy, 1.0))
+        pen = r - (center.z - h)
+        if pen <= 0.0:
+            return wp.spatial_vector(wp.vec3(0.0), wp.vec3(0.0))
+        arm = wp.vec3(center.x, center.y, h) - ipos
+        vel = lin + wp.cross(ang, center - root)
+        vn = wp.dot(vel, n)
+        fn = wp.max(0.0, CONTACT_K * pen - CONTACT_D * vn)
+        t_roll = wp.normalize(wp.cross(n, axle))
+        t_lat = wp.cross(n, t_roll)
+        # Скорость пятна контакта: скорость ступицы плюс окружная от спина.
+        vt = vel - n * vn + r * spin * t_roll
+        cap = FRICTION_MU * fn
+        f_roll = wp.clamp(-FRICTION_K_LONG * wp.dot(vt, t_roll), -cap, cap)
+        f_lat = wp.clamp(-FRICTION_K_LAT * wp.dot(vt, t_lat), -cap, cap)
+        force = n * fn + t_roll * f_roll + t_lat * f_lat
+        return wp.spatial_vector(force, wp.cross(arm, force))
+
     @wp.kernel(module="unique", enable_backward=False)
     def control_and_metrics(
         qpos: wp.array2d[float],
@@ -337,6 +365,21 @@ def build_kernel():
         for bid in range(15):
             xfrc_applied[w, bid] = wp.spatial_vector(wp.vec3(0.0), wp.vec3(0.0))
         if m_done[w] != 0:
+            # После схода машина моргает на месте: контакт с рельефом всё ещё
+            # держит её, иначе она провалилась бы сквозь землю до отката.
+            root_f = xpos[w, B_FRAME]
+            lin = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
+            ang = wp.vec3(qvel[w, 3], qvel[w, 4], qvel[w, 5])
+            for i in range(MAX_WHEELS):
+                if p_active[w, i] == 0:
+                    continue
+                is_sw = p_wheel_sw[w, i] == 1
+                bid = B_SW + i if p_wheel_sw[w, i] == 1 else B_FW + i
+                dof = D_SW + i if is_sw else D_FW + i
+                parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
+                axle = rot_vec_quat(p_axle[w, i], parent_q)
+                xfrc_applied[w, bid] = wheel_contact(xpos[w, bid], xipos[w, bid],
+                    root_f, lin, ang, qvel[w, dof], p_radius[w, i], axle, grads)
             return
 
         step = m_step[w]
@@ -430,35 +473,12 @@ def build_kernel():
             qfrc_applied[w, dof] = t
 
             # Пружинный контакт с рельефом в GPU-ядре: CCD MuJoCo нестабилен на sm_61.
-            h = terrain_height(center.x, center.y, grads)
-            eps = 0.05
-            hx = (terrain_height(center.x + eps, center.y, grads)
-                  - terrain_height(center.x - eps, center.y, grads)) / (2.0 * eps)
-            hy = (terrain_height(center.x, center.y + eps, grads)
-                  - terrain_height(center.x, center.y - eps, grads)) / (2.0 * eps)
-            n = wp.normalize(wp.vec3(-hx, -hy, 1.0))
-            pen = r - (center.z - h)
-            if pen > 0.0:
-                pc = wp.vec3(center.x, center.y, h)
-                arm = pc - xipos[w, bid]
-                # cvel - скорость COM поддерева и включает орбитальный член от
-                # вращения колеса; для контакта нужна скорость ступицы из qvel рамы.
-                lin = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
-                ang = wp.vec3(qvel[w, 3], qvel[w, 4], qvel[w, 5])
-                vel = lin + wp.cross(ang, center - root)
-                vn = wp.dot(vel, n)
-                fn = wp.max(0.0, CONTACT_K * pen - CONTACT_D * vn)
-                parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
-                axle = rot_vec_quat(p_axle[w, i], parent_q)
-                t_roll = wp.normalize(wp.cross(n, axle))
-                t_lat = wp.cross(n, t_roll)
-                # Скорость пятна контакта: скорость ступицы плюс окружная от спина.
-                vt = vel - n * vn + r * spin * t_roll
-                cap = FRICTION_MU * fn
-                f_roll = wp.clamp(-FRICTION_K_LONG * wp.dot(vt, t_roll), -cap, cap)
-                f_lat = wp.clamp(-FRICTION_K_LAT * wp.dot(vt, t_lat), -cap, cap)
-                force = n * fn + t_roll * f_roll + t_lat * f_lat
-                xfrc_applied[w, bid] = wp.spatial_vector(force, wp.cross(arm, force))
+            lin = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
+            ang = wp.vec3(qvel[w, 3], qvel[w, 4], qvel[w, 5])
+            parent_q = xquat[w, B_STEER if is_sw else B_FRAME]
+            axle = rot_vec_quat(p_axle[w, i], parent_q)
+            xfrc_applied[w, bid] = wheel_contact(center, xipos[w, bid], root,
+                lin, ang, spin, r, axle, grads)
 
         if p_steered[w] == 1 and n_active > 0:
             lookahead = LOOKAHEAD_BASE + ground_speed * LOOKAHEAD_PER_SPEED
@@ -829,6 +849,8 @@ class Session:
 
     def live_save(self):
         d = self.d
+        if int(self.metrics[5].numpy()[0]) != 0:
+            return max(self.snapshots) if self.snapshots else -1
         step = int(round(float(d.time.numpy()[0]) / DT))
         self.snapshots[step] = (
             d.qpos.numpy()[0].copy(), d.qvel.numpy()[0].copy(),
@@ -856,6 +878,11 @@ class Session:
             d.qacc_warmstart.zero_()
         for a, m in zip(self.metrics, metrics):
             a.assign(m.reshape(-1))
+        if step > 1000000000:
+            # Откат «на месте»: сбрасываем таймер застоя, иначе restored
+            # снимок за долю секунды до схода снова сразу обрывается.
+            self.metrics[2].zero_()
+            self.metrics[3].assign(metrics[0].reshape(-1))
         mjw.forward(self.m, self.d)
         wp.synchronize()
         self.live_step(0, out_path)

@@ -919,7 +919,10 @@ final class BuggyPhysics
             "число колёс в снимке не совпадает с каркасом");
 
         bool exact;
-        if (s.hasEngineSnapshot && world !is null && world.supportsSnapshot)
+        import physics_world.engine_mjwarp : MjWarpWorld;
+        const bool gpuLive = cast(MjWarpWorld) world !is null;
+        if (world !is null && world.supportsSnapshot
+            && (s.hasEngineSnapshot || gpuLive))
             exact = world.restoreSnapshot(s.engineSnapshot);
 
         if (!exact)

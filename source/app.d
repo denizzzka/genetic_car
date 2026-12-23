@@ -555,12 +555,18 @@ void main(string[] args)
             import genetics.growth : develop;
             import genetics.initial_data : startChromosome;
             import physics_world : Buggy, placedFrame;
-            import physics_world.mjwarp : mjLiveInit;
+            import physics_world.mjwarp : mjLiveInit, mjLiveStep;
             import physics_world.terrain : sharedTerrain;
             const grown = develop(startChromosome());
             if (!grown.isNull)
-                mjLiveInit(new Buggy(placedFrame(grown.get)),
-                    sharedTerrain().config);
+            {
+                auto buggy = new Buggy(placedFrame(grown.get));
+                mjLiveInit(buggy, sharedTerrain().config);
+                // Первый запуск CUDA-графа прогреваем в фоне: на нажатии V
+                // он иначе даёт паузу ~0.3-1 с до первого кадра.
+                mjLiveStep(1);
+                mjLiveInit(buggy, sharedTerrain().config);
+            }
         });
         warm.isDaemon = true;
         warm.start();
