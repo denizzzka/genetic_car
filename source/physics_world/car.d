@@ -876,8 +876,10 @@ final class BuggyPhysics
         // его D-обёртка уже другая, поэтому с рельефом остаётся снимок тел.
         // В общем мире флота снимок движка вернул бы состояние всех машин,
         // а не одной: используем переносимые позы тел.
-        if (tracksTerrain_ && terrain_ is null && world !is null
-            && world.supportsSnapshot)
+        import physics_world.engine_mjwarp : MjWarpWorld;
+        const bool gpuLive = cast(MjWarpWorld) world !is null;
+        if (world !is null && world.supportsSnapshot
+            && (gpuLive || (tracksTerrain_ && terrain_ is null)))
         {
             s.engineSnapshot = world.saveSnapshot;
             s.hasEngineSnapshot = s.engineSnapshot.length > 0;

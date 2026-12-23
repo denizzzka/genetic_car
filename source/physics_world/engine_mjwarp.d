@@ -15,7 +15,7 @@ import frame.frame : Frame;
 import physics_world.engine;
 import physics_world.physics : placedFrame;
 import physics_world.mjwarp : MjLiveSnapshot, mjLiveInit, mjLiveStep,
-    mjOutcome, mjMaxWheels;
+    mjLiveSave, mjLiveRestore, mjOutcome, mjMaxWheels;
 import physics_world.physics : RunOutcome;
 import physics_world.terrain : TerrainConfig;
 
@@ -121,6 +121,7 @@ final class MjWarpWorld : PhysWorld
     private bool relCaptured_;
     private Vector3f frameRelPos_;
     private Quaternionf frameRelRot_;
+    private Vector3f steerRelPos_;
     private Quaternionf steerRelRot_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
@@ -184,6 +185,8 @@ final class MjWarpWorld : PhysWorld
                     frameBody.pos_ - Vector3f(s.framePos.x, s.framePos.y, s.framePos.z));
                 frameRelRot_ = gpuFrame.conj * frameBody.rot_;
                 Quaternionf gpuSteer = s.steerRot;
+                steerRelPos_ = gpuSteer.conj.rotate(
+                    steerBody.pos_ - Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z));
                 steerRelRot_ = gpuSteer.conj * steerBody.rot_;
                 relCaptured_ = true;
             }
@@ -209,7 +212,8 @@ final class MjWarpWorld : PhysWorld
                 else if (masterIdx == 1 && relCaptured_)
                 {
                     Quaternionf gpuSteer = s.steerRot;
-                    b.pos_ = Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z);
+                    b.pos_ = Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z)
+                        + gpuSteer.rotate(steerRelPos_);
                     b.rot_ = gpuSteer * steerRelRot_;
                 }
                 masterIdx++;
@@ -325,9 +329,22 @@ final class MjWarpWorld : PhysWorld
 
     void setInteraction(in Interaction rule) {}
     const(ContactPair)[] contacts() const { return emptyContacts_; }
-    bool supportsSnapshot() @property { return false; }
-    ubyte[] saveSnapshot() { return null; }
-    bool restoreSnapshot(const ubyte[] image) { return false; }
+    bool supportsSnapshot() @property { return initialized_; }
+    ubyte[] saveSnapshot()
+    {
+        return initialized_ ? mjLiveSave() : null;
+    }
+    bool restoreSnapshot(const ubyte[] image)
+    {
+        if (!initialized_ || image.length == 0)
+            return false;
+        if (!mjLiveRestore(image))
+            return false;
+        import std.conv : to;
+        simTime_ = (cast(string) image).to!double / 120.0;
+        applySnapshot(mjLiveStep(0));
+        return true;
+    }
 
     void clearScene()
     {

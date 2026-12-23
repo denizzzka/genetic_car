@@ -224,6 +224,8 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
         putF32(b, f.motorPower);
         putU32(b, canDrive(f) ? 1 : 0);
         putU32(b, steered ? 1 : 0);
+        putVec3(b, steerNodeIndex < f.nodes.length
+            ? f.nodes[steerNodeIndex].pos : place);
         putU32(b, cast(uint) f.beams.length);
         putU32(b, cast(uint) f.anchors.length);
         putVec3(b, minP);
@@ -407,30 +409,39 @@ private final class MjWarpServer
         fromWorker.writeEnd.close();
     }
 
-    void command(string cmd)
+    string commandValue(string cmd)
     {
-        import std.string : strip;
+        import std.string : strip, startsWith;
         synchronized (serverLock_)
         {
-        toWorker.writeEnd.writeln(cmd);
-        toWorker.writeEnd.flush();
-        bool ok = false;
-        try
-        {
-            while (true)
+            toWorker.writeEnd.writeln(cmd);
+            toWorker.writeEnd.flush();
+            string reply;
+            bool ok = false;
+            try
             {
-                const string line = fromWorker.readEnd.readln().strip;
-                if (line.length == 0 || line == "MJWARP_OK")
+                while (true)
                 {
-                    ok = line == "MJWARP_OK";
-                    break;
+                    const string line = fromWorker.readEnd.readln().strip;
+                    if (line.length == 0 || line.startsWith("MJWARP_OK"))
+                    {
+                        ok = line == "MJWARP_OK" || line.startsWith("MJWARP_OK ");
+                        if (ok && line.length > "MJWARP_OK".length)
+                            reply = line["MJWARP_OK ".length .. $];
+                        break;
+                    }
                 }
             }
+            catch (Exception)
+            {}
+            enforce(ok, "воркер MJWarp закрыл канал без ответа");
+            return reply;
         }
-        catch (Exception)
-        {}
-        enforce(ok, "воркер MJWarp закрыл канал без ответа");
-        }
+    }
+
+    void command(string cmd)
+    {
+        commandValue(cmd);
     }
 
     ~this()
@@ -527,6 +538,31 @@ void mjLiveInit(const Buggy buggy, const TerrainConfig tcfg,
     ensureServerImpl(buggy, seconds, tcfg, workDir);
     writeMjWarpBatch(server_.inPath, [buggy], server_.seconds, tcfg);
     server_.command("LIVE_INIT");
+    }
+}
+
+/// Сохранить состояние GPU-воркера для отката; возвращает номер шага.
+ubyte[] mjLiveSave()
+{
+    synchronized (serverLock_)
+    {
+        enforce(server_ !is null, "mjwarp live не инициализирован");
+        import std.string : representation;
+        return server_.commandValue("LIVE_SAVE").representation.dup;
+    }
+}
+
+/// Откатить GPU-воркер к сохранённому состоянию (не позже `step`).
+bool mjLiveRestore(const ubyte[] image)
+{
+    synchronized (serverLock_)
+    {
+        enforce(server_ !is null, "mjwarp live не инициализирован");
+        import std.conv : to;
+        import std.string : representation;
+        const string reply = server_.commandValue(
+            "LIVE_RESTORE " ~ cast(string) image);
+        return reply.length > 0 && reply.to!int >= 0;
     }
 }
 

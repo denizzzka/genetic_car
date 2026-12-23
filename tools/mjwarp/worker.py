@@ -19,7 +19,10 @@ import mujoco_warp as mjw
 import numpy as np
 import warp as wp
 from mujoco_warp._src.math import rot_vec_quat
-from terrain import GRADIENTS_2D, terrain_height
+try:
+    from terrain import GRADIENTS_2D, terrain_height
+except ImportError:
+    from tools.mjwarp.terrain import GRADIENTS_2D, terrain_height
 
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
@@ -55,7 +58,7 @@ LOOKAHEAD_PER_SPEED = 0.15
 CONTACT_K = 40000.0
 CONTACT_D = 800.0
 FRICTION_MU = 0.7
-FRICTION_K_LONG = 14.0
+FRICTION_K_LONG = float(os.environ.get("MJWARP_FRIC_LONG", "14.0"))
 FRICTION_K_LAT = 5000.0
 # Предел момента привод/антипробуксовки, рад/с² (совпадает с PGS-моделью).
 MJ_MAX_WHEEL_ANG_ACCEL = 3000.0
@@ -127,6 +130,7 @@ def load_batch(path):
         motor_power = f32()
         can_drive = u32()
         steered = u32()
+        steer_pivot = vec3()
         nbeams = u32()
         nwheels = u32()
         minp = vec3()
@@ -137,6 +141,7 @@ def load_batch(path):
         worlds.append(dict(
             place=place, com=com, mass=mass, inertia=inertia,
             motor_power=motor_power, can_drive=can_drive, steered=steered,
+            steer_pivot=steer_pivot,
             nbeams=nbeams, nwheels=nwheels, minp=minp, maxp=maxp,
             beams=beams, wheels=wheels,
         ))
@@ -563,10 +568,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
         p_power[w] = world["motor_power"]
         p_can_drive[w] = world["can_drive"]
 
-        front = [np.array(world["wheels"][i][:3], dtype=np.float32)
-                 for i in range(MAX_WHEELS) if world["wheels"][i][12]]
-        pivot = np.array([0.0, min(p[1] for p in front) + 0.3, 0.45],
-                         dtype=np.float32) if front else place
+        pivot = np.array(world["steer_pivot"], dtype=np.float32)
         if steered:
             body_pos[w, B_STEER] = pivot - place
             body_mass[w, B_STEER] = 1.0
@@ -713,6 +715,7 @@ class Session:
         self.nroute = route.shape[0]
         self.route = wp.array(route, dtype=float)
         self.grads = wp.array(GRADIENTS_2D, dtype=float)
+        self.snapshots = {}
         self.mjm, self.m, self.d = build_model(nrow, ncol, extent, nworld)
         self.metrics = (
             wp.zeros(nworld, dtype=float),          # farthest
@@ -821,7 +824,42 @@ class Session:
         self.d.time.zero_()
         if hasattr(self.d, "qacc_warmstart"):
             self.d.qacc_warmstart.zero_()
+        self.snapshots.clear()
         self.reset_metrics()
+
+    def live_save(self):
+        d = self.d
+        step = int(round(float(d.time.numpy()[0]) / DT))
+        self.snapshots[step] = (
+            d.qpos.numpy()[0].copy(), d.qvel.numpy()[0].copy(),
+            float(d.time.numpy()[0]),
+            [a.numpy()[0].copy() for a in self.metrics],
+        )
+        if len(self.snapshots) > 256:
+            del self.snapshots[min(self.snapshots)]
+        return step
+
+    def live_restore(self, step, out_path):
+        keys = [k for k in self.snapshots if k <= step]
+        if not keys:
+            return -1
+        key = max(keys)
+        qpos, qvel, time, metrics = self.snapshots[key]
+        d = self.d
+        d.qpos.assign(qpos.reshape(-1))
+        d.qvel.assign(qvel.reshape(-1))
+        d.time.fill_(time)
+        d.qacc.zero_()
+        d.qfrc_applied.zero_()
+        d.xfrc_applied.zero_()
+        if hasattr(d, "qacc_warmstart"):
+            d.qacc_warmstart.zero_()
+        for a, m in zip(self.metrics, metrics):
+            a.assign(m.reshape(-1))
+        mjw.forward(self.m, self.d)
+        wp.synchronize()
+        self.live_step(0, out_path)
+        return key
 
     def live_step(self, nsteps, out_path):
         for _ in range(nsteps):
@@ -889,6 +927,13 @@ def main():
                 session.live_init(in_path)
             elif cmd.startswith("LIVE_STEP "):
                 session.live_step(int(cmd.split()[1]), out_path)
+            elif cmd == "LIVE_SAVE":
+                print("MJWARP_OK", session.live_save(), flush=True)
+                continue
+            elif cmd.startswith("LIVE_RESTORE "):
+                key = session.live_restore(int(cmd.split()[1]), out_path)
+                print("MJWARP_OK", key, flush=True)
+                continue
             elif cmd == "QUIT":
                 break
             else:

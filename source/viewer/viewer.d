@@ -951,16 +951,40 @@ class BuggyScene: Scene
         if (auto mj = cast(MjWarpWorld) liveWorld)
         {
             // Живой заезд шагает тем же GPU-ядром, что и headless: вердикт
-            // и политика откатов берутся из воркера, без локальных откатов D.
-            if (mj.liveDone)
+            // берётся из воркера, откат восстанавливает и состояние GPU.
+            RunOutcome why = mj.liveDone ? mj.liveOutcome : RunOutcome.none;
+            if (why == RunOutcome.none && livePhysics.cabinTouchesGround())
+                why = RunOutcome.cabinGround;
+            if (why != RunOutcome.none)
             {
+                const bool mayRetry = liveRetry.canRetry(livePhysics.routeArc);
+                if (retryable(why) && mayRetry && tryLiveRetry(why))
+                    return;
                 liveRetry.reset();
                 liveHistory.clear();
                 liveFailed_ = true;
                 liveFailTime = 0.0;
                 markFailureParts();
                 writefln("live (mjwarp): заезд оборван (%s) - машина заморожена, ждём N",
-                    cast(string) mj.liveOutcome);
+                    cast(string) why);
+                return;
+            }
+            if (liveRetry.outOfTime(livePhysics.time))
+            {
+                if (liveRetry.canRetry(livePhysics.routeArc) && tryLiveNoProgress())
+                    return;
+                liveRetry.reset();
+                liveHistory.clear();
+                liveFailed_ = true;
+                liveFailTime = 0.0;
+                writefln("live (mjwarp): откаты запрещены на первом участке");
+                return;
+            }
+            if (liveRetry.succeeded(livePhysics.routeArc))
+            {
+                writefln("live (mjwarp): откат удался, продолжаем с %.2f",
+                    livePhysics.time);
+                liveRetry.reset();
             }
             return;
         }
