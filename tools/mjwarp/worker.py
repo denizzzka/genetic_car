@@ -675,6 +675,9 @@ class Session:
             for _ in range(self.nsteps):
                 mjw.step(self.m, self.d)
         self.graph = cap.graph
+        with wp.ScopedCapture() as cap1:
+            mjw.step(self.m, self.d)
+        self.live_graph = cap1.graph
         self.capture_s = time.perf_counter() - t0
         self.reset_metrics = reset_metrics
 
@@ -721,6 +724,55 @@ class Session:
               f"dist={far[:n_req].max():.2f}m done={int(done[:n_req].sum())}",
               file=sys.stderr, flush=True)
 
+    def live_init(self, in_path):
+        n_req, seconds, nrow, ncol, extent, worlds, hfield = load_batch(in_path)
+        assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
+        assert int(round(seconds / DT)) == self.nsteps
+        if n_req < self.nworld:
+            pad = dict(worlds[-1])
+            pad["can_drive"] = 0
+            worlds = worlds + [pad] * (self.nworld - n_req)
+        self.params = fill_model(self.mjm, self.m, self.d, self.nworld,
+                                 worlds, hfield, nrow, ncol, extent,
+                                 params=self.params)
+        self.d.qvel.zero_()
+        self.d.qacc.zero_()
+        self.d.qfrc_applied.zero_()
+        self.d.xfrc_applied.zero_()
+        self.d.time.zero_()
+        if hasattr(self.d, "qacc_warmstart"):
+            self.d.qacc_warmstart.zero_()
+        self.reset_metrics()
+
+    def live_step(self, nsteps, out_path):
+        for _ in range(nsteps):
+            wp.capture_launch(self.live_graph)
+        wp.synchronize()
+        d = self.d
+        xpos = d.xpos.numpy()[0]
+        xquat = d.xquat.numpy()[0]
+        xvel = d.cvel.numpy()[0]
+        p_active = self.params["p_active"].numpy()[0]
+        p_sw = self.params["p_wheel_sw"].numpy()[0]
+        out = bytearray()
+        out += struct.pack("<3f4f", *xpos[B_FRAME], *xquat[B_FRAME])
+        out += struct.pack("<3f4f", *xpos[B_STEER], *xquat[B_STEER])
+        out += struct.pack("<3f", *xvel[B_FRAME][3:6])
+        out += struct.pack("<3f", *xvel[B_FRAME][:3])
+        for i in range(MAX_WHEELS):
+            bid = B_SW + i if p_sw[i] == 1 else B_FW + i
+            active = int(p_active[i])
+            out += struct.pack("<I3f4f3f", active, *xpos[bid], *xquat[bid],
+                               *xvel[bid][3:6])
+        out += struct.pack("<6f", float(self.metrics[0].numpy()[0]),
+                           float(self.metrics[1].numpy()[0]),
+                           float(self.metrics[2].numpy()[0]),
+                           float(self.metrics[4].numpy()[0]),
+                           float(self.metrics[5].numpy()[0]),
+                           float(self.metrics[6].numpy()[0]))
+        with open(out_path, "wb") as f:
+            f.write(out)
+
 
 def main():
     t0 = time.perf_counter()
@@ -745,13 +797,19 @@ def main():
           f"(capture={session.capture_s:.3f}s)", file=sys.stderr, flush=True)
     session.run(in_path, out_path)
     if serve:
-        print("MJWarp waiting for commands", file=sys.stderr, flush=True)
         for line in sys.stdin:
-            if line.strip() == "RUN":
+            cmd = line.strip()
+            if cmd == "RUN":
                 session.run(in_path, out_path)
-                print("MJWARP_OK", flush=True)
-            elif line.strip() == "QUIT":
+            elif cmd == "LIVE_INIT":
+                session.live_init(in_path)
+            elif cmd.startswith("LIVE_STEP "):
+                session.live_step(int(cmd.split()[1]), out_path)
+            elif cmd == "QUIT":
                 break
+            else:
+                continue
+            print("MJWARP_OK", flush=True)
 
 
 if __name__ == "__main__":

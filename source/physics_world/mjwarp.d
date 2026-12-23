@@ -16,6 +16,7 @@ import std.process : Pid, Pipe, pipe, spawnProcess, wait;
 import std.stdio;
 
 import dlib.math.vector;
+import dlib.math.quaternion;
 
 import frame.frame : Frame, Node, Beam, Anchor, AnchorKind, asBeam,
     origin, frameUp = up, frameForward = forward, frameRight = right,
@@ -364,9 +365,17 @@ private final class MjWarpServer
     Pipe toWorker;
     Pipe fromWorker;
     Pid pid;
+    string inPath;
+    string outPath;
+    string workDir;
+    double seconds;
 
-    this(string worker, string inPath, string outPath)
+    this(string worker, string inPath, string outPath, string workDir, double seconds)
     {
+        this.inPath = inPath;
+        this.outPath = outPath;
+        this.workDir = workDir;
+        this.seconds = seconds;
         toWorker = pipe();
         fromWorker = pipe();
         pid = spawnProcess(["python3", worker, "--serve", inPath, outPath],
@@ -375,10 +384,10 @@ private final class MjWarpServer
         fromWorker.writeEnd.close();
     }
 
-    void run()
+    void command(string cmd)
     {
         import std.string : strip;
-        toWorker.writeEnd.writeln("RUN");
+        toWorker.writeEnd.writeln(cmd);
         toWorker.writeEnd.flush();
         bool ok = false;
         try
@@ -413,23 +422,120 @@ private final class MjWarpServer
 
 private __gshared MjWarpServer server_;
 
+private void ensureServer(const Buggy sample, double seconds,
+    const TerrainConfig tcfg, string workDir)
+{
+    import std.file : mkdirRecurse;
+    mkdirRecurse(workDir);
+    if (server_ !is null)
+        return;
+    const string inPath = workDir ~ "/mjwarp_in.bin";
+    const string outPath = workDir ~ "/mjwarp_out.bin";
+    writeMjWarpBatch(inPath, [sample], seconds, tcfg);
+    enum string srcPath = __FILE__;
+    enum size_t rootLen = srcPath.length - "source/physics_world/mjwarp.d".length;
+    static assert(srcPath[rootLen .. $] == "source/physics_world/mjwarp.d");
+    const string worker = srcPath[0 .. rootLen] ~ "tools/mjwarp/worker.py";
+    server_ = new MjWarpServer(worker, inPath, outPath, workDir, seconds);
+}
+
 /// Запустить пакет на GPU-воркере; воркер живёт до выхода процесса D.
 MjRunResult[] runMjWarpBatch(const Buggy[] buggies, double seconds,
     const TerrainConfig tcfg, string workDir = "/var/tmp/opencode")
 {
-    import std.file : mkdirRecurse;
-    mkdirRecurse(workDir);
-    const string inPath = workDir ~ "/mjwarp_in.bin";
-    const string outPath = workDir ~ "/mjwarp_out.bin";
-    writeMjWarpBatch(inPath, buggies, seconds, tcfg);
-    if (server_ is null)
+    enforce(buggies.length > 0, "пустой MJWarp-пакет");
+    ensureServer(buggies[0], seconds, tcfg, workDir);
+    writeMjWarpBatch(server_.inPath, buggies, server_.seconds, tcfg);
+    server_.command("RUN");
+    return readMjWarpResults(server_.outPath);
+}
+
+/// Поза одного колеса из GPU-снимка, в порядке якорей каркаса.
+struct MjWheelPose
+{
+    bool active;
+    Vector3f position;
+    Quaternionf orientation;
+    Vector3f velocity;
+}
+
+/// Снимок живого заезда из того же GPU-ядра, что и отбор.
+struct MjLiveSnapshot
+{
+    Vector3f framePos;
+    Quaternionf frameRot;
+    Vector3f steerPos;
+    Quaternionf steerRot;
+    Vector3f frameVel;
+    Vector3f frameAngVel;
+    MjWheelPose[mjMaxWheels] wheels;
+    float farthest;
+    float reachTime;
+    float stall;
+    float lateral;
+    bool done;
+    uint outcome;
+}
+
+/// Инициализировать живой заезд той же моделью и окном, что и headless.
+void mjLiveInit(const Buggy buggy, const TerrainConfig tcfg,
+    double seconds = 5.0, string workDir = "/var/tmp/opencode")
+{
+    ensureServer(buggy, seconds, tcfg, workDir);
+    writeMjWarpBatch(server_.inPath, [buggy], server_.seconds, tcfg);
+    server_.command("LIVE_INIT");
+}
+
+/// Продвинуть живой заезд на `nsteps` тактов 120 Гц и вернуть снимок.
+MjLiveSnapshot mjLiveStep(uint nsteps)
+{
+    enforce(server_ !is null, "mjwarp live не инициализирован");
+    server_.command("LIVE_STEP " ~ nsteps.to!string);
+    const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
+    enforce(raw.length == 368, "неверный размер снимка MJWarp live");
+    size_t off = 0;
+
+    Vector3f readVec()
     {
-        enum string srcPath = __FILE__;
-        enum size_t rootLen = srcPath.length - "source/physics_world/mjwarp.d".length;
-        static assert(srcPath[rootLen .. $] == "source/physics_world/mjwarp.d");
-        const string worker = srcPath[0 .. rootLen] ~ "tools/mjwarp/worker.py";
-        server_ = new MjWarpServer(worker, inPath, outPath);
+        const ubyte[12] v = raw[off .. off + 12];
+        off += 12;
+        return Vector3f(littleEndianToNative!float(v[0 .. 4]),
+            littleEndianToNative!float(v[4 .. 8]),
+            littleEndianToNative!float(v[8 .. 12]));
     }
-    server_.run();
-    return readMjWarpResults(outPath);
+
+    Quaternionf readQuat()
+    {
+        const ubyte[16] v = raw[off .. off + 16];
+        off += 16;
+        const float w = littleEndianToNative!float(v[0 .. 4]);
+        return Quaternionf(littleEndianToNative!float(v[4 .. 8]),
+            littleEndianToNative!float(v[8 .. 12]),
+            littleEndianToNative!float(v[12 .. 16]), w);
+    }
+
+    MjLiveSnapshot s;
+    s.framePos = readVec();
+    s.frameRot = readQuat();
+    s.steerPos = readVec();
+    s.steerRot = readQuat();
+    s.frameVel = readVec();
+    s.frameAngVel = readVec();
+    foreach (i; 0 .. mjMaxWheels)
+    {
+        const ubyte[4] a = raw[off .. off + 4];
+        off += 4;
+        s.wheels[i].active = cast(bool) littleEndianToNative!uint(a);
+        s.wheels[i].position = readVec();
+        s.wheels[i].orientation = readQuat();
+        s.wheels[i].velocity = readVec();
+    }
+    const ubyte[24] m = raw[off .. off + 24];
+    s.farthest = littleEndianToNative!float(m[0 .. 4]);
+    s.reachTime = littleEndianToNative!float(m[4 .. 8]);
+    s.stall = littleEndianToNative!float(m[8 .. 12]);
+    s.lateral = littleEndianToNative!float(m[12 .. 16]);
+    s.done = cast(bool) littleEndianToNative!float(m[16 .. 20]);
+    s.outcome = cast(uint) littleEndianToNative!float(m[20 .. 24]);
+    return s;
 }
