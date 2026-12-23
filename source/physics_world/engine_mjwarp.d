@@ -118,6 +118,9 @@ final class MjWarpWorld : PhysWorld
     private MjWarpBody[] bodies_;
     private ContactPair[] emptyContacts_;
     private double simTime_;
+    private bool steerRelCaptured_;
+    private Vector3f steerRelPos_;
+    private Quaternionf steerRelRot_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
     void configureLive(const Frame frame, const TerrainConfig cfg)
@@ -126,6 +129,7 @@ final class MjWarpWorld : PhysWorld
         cfg_ = cfg;
         initialized_ = false;
         simTime_ = 0.0;
+        steerRelCaptured_ = false;
     }
 
     /// Вердикт GPU-ядра за последний шаг, без догадок на стороне D.
@@ -150,6 +154,36 @@ final class MjWarpWorld : PhysWorld
     private void applySnapshot(const MjLiveSnapshot s)
     {
         snap_ = s;
+        // Ось колеса в MuJoCo - локальный Z, в меше и модели D - локальный Y.
+        Quaternionf wheelAxisFix =
+            Quaternionf(0.70710678f, 0.0f, 0.0f, 0.70710678f);
+
+        // Поворот рычага в осях каркаса фиксирован при сборке: сохраняем его
+        // один раз до первого снимка и несём вместе с рамой.
+        if (!steerRelCaptured_)
+        {
+            MjWarpBody frameBody, steerBody;
+            foreach (b; bodies_)
+                if (b.role == BodyRole.master)
+                {
+                    if (frameBody is null)
+                        frameBody = b;
+                    else
+                    {
+                        steerBody = b;
+                        break;
+                    }
+                }
+            if (frameBody !is null && steerBody !is null)
+            {
+                steerRelPos_ = frameBody.rot_.conj.rotate(steerBody.pos_ - frameBody.pos_);
+                steerRelRot_ = frameBody.rot_.conj * steerBody.rot_;
+                steerRelCaptured_ = true;
+            }
+        }
+
+        Vector3f framePos;
+        Quaternionf frameRot;
         size_t masterIdx = 0;
         foreach (b; bodies_)
         {
@@ -157,15 +191,17 @@ final class MjWarpWorld : PhysWorld
             {
                 if (masterIdx == 0)
                 {
-                    b.pos_ = Vector3f(s.framePos.x, s.framePos.y, s.framePos.z);
-                    b.rot_ = s.frameRot;
+                    framePos = Vector3f(s.framePos.x, s.framePos.y, s.framePos.z);
+                    frameRot = s.frameRot;
+                    b.pos_ = framePos;
+                    b.rot_ = frameRot;
                     b.vel_ = Vector3f(s.frameVel.x, s.frameVel.y, s.frameVel.z);
                     b.angVel_ = Vector3f(s.frameAngVel.x, s.frameAngVel.y, s.frameAngVel.z);
                 }
-                else if (masterIdx == 1)
+                else if (masterIdx == 1 && steerRelCaptured_)
                 {
-                    b.pos_ = Vector3f(s.steerPos.x, s.steerPos.y, s.steerPos.z);
-                    b.rot_ = s.steerRot;
+                    b.pos_ = framePos + frameRot.rotate(steerRelPos_);
+                    b.rot_ = frameRot * steerRelRot_;
                 }
                 masterIdx++;
             }
@@ -173,8 +209,9 @@ final class MjWarpWorld : PhysWorld
                 && s.wheels[b.tag].active)
             {
                 const wp = s.wheels[b.tag];
+                Quaternionf qWheel = wp.orientation;
                 b.pos_ = Vector3f(wp.position.x, wp.position.y, wp.position.z);
-                b.rot_ = wp.orientation;
+                b.rot_ = qWheel * wheelAxisFix;
                 b.vel_ = Vector3f(wp.velocity.x, wp.velocity.y, wp.velocity.z);
             }
         }
@@ -288,6 +325,7 @@ final class MjWarpWorld : PhysWorld
         bodies_ = null;
         initialized_ = false;
         simTime_ = 0.0;
+        steerRelCaptured_ = false;
     }
 
     void dispose()

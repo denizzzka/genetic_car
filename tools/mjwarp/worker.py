@@ -53,7 +53,12 @@ LOOKAHEAD_PER_SPEED = 0.15
 CONTACT_K = 40000.0
 CONTACT_D = 800.0
 FRICTION_MU = 0.7
-FRICTION_K = 5000.0
+FRICTION_K_LONG = 5000.0
+FRICTION_K_LAT = 5000.0
+# Предел момента привод/антипробуксовки под пружинные контакты, рад/с².
+# Жёсткий предел 3000 из PGS-модели при мягком контакте срывает колёса
+# в автоколебания и опрокидывает раму.
+MJ_MAX_WHEEL_ANG_ACCEL = 20.0
 
 # Индексы тел/суставов/геомов канонической модели (-depth-first XML).
 B_FRAME = 1
@@ -372,7 +377,7 @@ def build_kernel():
             t = 0.0
             if p_motor[w, i] == 1 and p_can_drive[w] != 0:
                 drive = throttle * p_power[w] / BASE_THROTTLE * p_drive_sign[w, i]
-                cap = I * MAX_WHEEL_ANG_ACCEL
+                cap = I * MJ_MAX_WHEEL_ANG_ACCEL
                 if wp.abs(drive) > cap:
                     drive = wp.sign(drive) * cap
                 t += drive
@@ -380,7 +385,7 @@ def build_kernel():
             if excess > 0.0:
                 gain = wp.min(WHEEL_SPIN_GAIN,
                               WHEEL_SPIN_MARGIN * 2.0 * I / dt)
-                brake = wp.min(excess * gain, I * MAX_WHEEL_ANG_ACCEL)
+                brake = wp.min(excess * gain, I * MJ_MAX_WHEEL_ANG_ACCEL)
                 t -= wp.sign(spin) * brake
             qfrc_applied[w, dof] = t
 
@@ -401,13 +406,13 @@ def build_kernel():
                 vn = wp.dot(vel, n)
                 fn = wp.max(0.0, CONTACT_K * pen - CONTACT_D * vn)
                 vt = vel - n * vn
-                vtlen = wp.length(vt)
-                if vtlen > 1e-6:
-                    ftmag = wp.min(FRICTION_MU * fn, FRICTION_K * vtlen)
-                    ft = vt * (-ftmag / vtlen)
-                else:
-                    ft = wp.vec3(0.0)
-                force = n * fn + ft
+                axle = rot_vec_quat(wp.vec3(0.0, 0.0, 1.0), xquat[w, bid])
+                t_roll = wp.normalize(wp.cross(n, axle))
+                t_lat = wp.cross(n, t_roll)
+                cap = FRICTION_MU * fn
+                f_roll = wp.clamp(-FRICTION_K_LONG * wp.dot(vt, t_roll), -cap, cap)
+                f_lat = wp.clamp(-FRICTION_K_LAT * wp.dot(vt, t_lat), -cap, cap)
+                force = n * fn + t_roll * f_roll + t_lat * f_lat
                 xfrc_applied[w, bid] = wp.spatial_vector(force, wp.cross(arm, force))
 
         if p_steered[w] == 1:
@@ -795,7 +800,8 @@ def main():
     session = Session(POOL_WORLDS, sec, nrow, ncol, extent, worlds, hfield)
     print(f"MJWarp session ready in {time.perf_counter()-t0:.3f}s "
           f"(capture={session.capture_s:.3f}s)", file=sys.stderr, flush=True)
-    session.run(in_path, out_path)
+    if not serve:
+        session.run(in_path, out_path)
     if serve:
         for line in sys.stdin:
             cmd = line.strip()
