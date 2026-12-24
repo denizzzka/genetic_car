@@ -5,10 +5,9 @@ import dagon.core.keycodes;
 import dagon.core.time;
 import core.thread : Thread;
 import core.atomic : atomicStore, atomicLoad;
-import std.algorithm : canFind, min, max, map, reduce, sort;
+import std.algorithm : canFind, min, max, map, sort;
 import std.math : atan2, abs, isFinite;
 import std.exception : enforce;
-import std.range : evenChunks;
 import std.array : array;
 import std.random;
 import std.datetime.stopwatch: StopWatch, AutoStart;
@@ -45,8 +44,8 @@ class BuggyScene: Scene
 
     Entity carRoot;
 
-    /// Корень витрины: «топ-5» галереи живут отдельным поддеревом от живого
-    /// заезда, чтобы перестройка галереи (removeCar) не сносила машину демо.
+    /// Корень витрины: 5 наиболее отличающихся машин живут отдельным
+    /// поддеревом от живого заезда, чтобы removeCar не сносил машину демо.
     Entity galleryRoot;
 
     /// Геометрия и материалы, переиспользуемые между поколениями:
@@ -104,7 +103,6 @@ class BuggyScene: Scene
     /// схода и моргания оно не влияет - там идёт реальное время.
     private static const double[] liveSpeeds = [1.0, 2.0, 4.0, 8.0];
     private size_t liveSpeedIndex;
-    private bool fWasHandled_;
 
     /// D: дебажное отображение — эфемерные балки красными цилиндрами,
     /// кабина скрыта. Повторное нажатие возвращает обычный вид.
@@ -124,7 +122,6 @@ class BuggyScene: Scene
     enum float ephVisRadius = 0.01f;
 
     private HelpOverlay help;
-    private bool hWasHandled_;
     private size_t fpsFrames_;
     private StopWatch fpsWatch_;
 
@@ -149,7 +146,6 @@ class BuggyScene: Scene
 
     /// Виновники схода: их не скрывает моргание.
     private bool[] liveNoBlink_;
-    private bool nWasHandled_;
 
     /// V: показывать ли живой заезд текущего поколения (визуализация).
     private bool visualize_;
@@ -514,17 +510,11 @@ class BuggyScene: Scene
                 freeview.setTargetSmooth(-carToScenePos(livePhysics.worldFocus));
         }
 
-        const bool hHeld = eventManager.keyPressed[KEY_H];
-        if (hHeld && !hWasHandled_)
-        {
-            hWasHandled_ = true;
+        if (keyTapped(KEY_H))
             help.toggle();
-        }
-        if (!hHeld)
-            hWasHandled_ = false;
 
         // R — всегда вручную: новое 0-е поколение. Вне фоновой эволюции.
-        if (jobThread is null && eventManager.keyDown[KEY_R])
+        if (jobThread is null && keyTapped(KEY_R))
         {
             resetPopulation();
             if (visualize_)
@@ -547,21 +537,17 @@ class BuggyScene: Scene
 
         // G — запуск/остановка эволюции: только сам отбор, без переключения
         // экрана. V — визуализация текущего поколения (живой заезд).
-        if (eventManager.keyDown[KEY_G])
+        if (keyTapped(KEY_G))
             toggleEvolution();
-        if (eventManager.keyDown[KEY_V])
+        if (keyTapped(KEY_V))
             toggleVisualization();
-        if (eventManager.keyDown[KEY_D])
+        if (keyTapped(KEY_D))
             toggleDebugSkeleton();
-        const bool fHeld = eventManager.keyDown[KEY_F];
-        if (fHeld && !fWasHandled_)
+        if (keyTapped(KEY_F))
         {
-            fWasHandled_ = true;
             liveSpeedIndex = (liveSpeedIndex + 1) % liveSpeeds.length;
             writefln("живой заезд: ускорение %.0fx", liveSpeeds[liveSpeedIndex]);
         }
-        if (!fHeld)
-            fWasHandled_ = false;
         const bool shiftHeld = eventManager.keyDown[KEY_LSHIFT]
             || eventManager.keyDown[KEY_RSHIFT];
         if (eventManager.keyDown[KEY_K])
@@ -604,7 +590,7 @@ class BuggyScene: Scene
                     if (visualize_)
                         startLiveCar();   // следующий спавн возьмёт новый batch
                 }
-                // «5 лучших» перестраиваются на каждом поколении — и в демо,
+                // Витрина перестраивается на каждом поколении — и в демо,
                 // и без него: витрина живёт отдельным поддеревом от live-заезда.
                 buildGallery();
                 logGeneration();
@@ -719,20 +705,22 @@ class BuggyScene: Scene
             liveCar[liveCabIdx_].visible = on;
     }
 
+    /// Короткое нажатие из очереди событий кадра: keyPressed/keyDown
+    /// теряют тап, если keydown и keyup попали в один кадр.
+    private bool keyTapped(const int code)
+    {
+        foreach (e; eventManager.eventQueue[0 .. eventManager.numEvents])
+            if (e.type == EventType.KeyDown && e.key == code)
+                return true;
+        return false;
+    }
+
     /// Переключение симулируемой особи — только вручную, по N.
-    /// keyPressed — защёлка события; игнорируем повторы, пока клавиша
-    /// не отпущена (одно переключение на одно нажатие).
     private void updateLiveN()
     {
-        const bool nHeld = eventManager.keyPressed[KEY_N];
-        if (nHeld && !nWasHandled_ && visualize_ && livePhysics !is null)
-        {
-            nWasHandled_ = true;
+        if (keyTapped(KEY_N) && visualize_ && livePhysics !is null)
             if (showNextLiveBuggy())
                 updateLiveCar();
-        }
-        if (!nHeld)
-            nWasHandled_ = false;
     }
 
     /// Строит партию поколения на главном потоке и запускает её физику в фоне.
@@ -775,36 +763,36 @@ class BuggyScene: Scene
 
     private bool showNextLiveBuggy()
     {
-        // Ищем пригодную машину в текущей партии; если партия кончилась —
-        // берём свежей из batch.needPhysics и начинаем заново.
-        while (true)
+        auto next = batch.needPhysics;
+        if (next.length == 0)
+            return false;
+        if (liveBatch !is next)
         {
-            if (liveBatch is null || liveBatchIdx >= liveOrder.length)
-            {
-                auto next = batch.needPhysics;
-                if (next is liveBatch || next.length == 0)
-                    return false;
-                liveBatch = next;
-                liveBatchIdx = 0;
-                liveOrder = new size_t[next.length];
-                foreach (k; 0 .. next.length)
-                    liveOrder[k] = k;
-                liveOrder.sort!((a, b) => batch.res[batch.physIdx[b]].fitness
-                    > batch.res[batch.physIdx[a]].fitness);
-            }
-
-            foreach (attempt; liveOrder[liveBatchIdx .. $])
-            {
-                Frame frame = liveBatch[attempt].frame;
-                if (frame.anchors.length < 2 || !canDrive(frame))
-                    continue;
-                spawnLiveBuggy(frame);
-                liveBatchIdx = attempt + 1;
-                return true;
-            }
-
-            liveBatchIdx = liveOrder.length;
+            liveBatch = next;
+            liveOrder = new size_t[next.length];
+            foreach (k; 0 .. next.length)
+                liveOrder[k] = k;
+            liveOrder.sort!((a, b) => batch.res[batch.physIdx[b]].fitness
+                > batch.res[batch.physIdx[a]].fitness);
+            liveBatchIdx = 0;
         }
+        if (liveBatchIdx >= liveOrder.length)
+            liveBatchIdx = 0;
+
+        foreach (pos; liveBatchIdx .. liveOrder.length)
+        {
+            const size_t attempt = liveOrder[pos];
+            Frame frame = liveBatch[attempt].frame;
+            if (frame.anchors.length < 2 || !canDrive(frame))
+                continue;
+            spawnLiveBuggy(frame);
+            writefln("live: следующая машина #%d fit=%.4f (из %d)",
+                batch.physIdx[attempt], batch.res[batch.physIdx[attempt]].fitness,
+                liveOrder.length);
+            liveBatchIdx = (pos + 1) % liveOrder.length;
+            return true;
+        }
+        return false;
     }
 
     /// Ставит машину на старт и запускает живой заезд. Падение с `dropHeight`
@@ -1365,15 +1353,12 @@ class BuggyScene: Scene
         enforce(population.length > 0, "витрина: пустая популяция");
         removeCar();
 
-        const size_t strata = min(cast(size_t) galleryTop, population.length);
-        Individual[] picks;
-        foreach (members; population[0 .. $].evenChunks(strata))
-            picks ~= members.reduce!((a, b) => a.fitness > b.fitness ? a : b);
+        const size_t[] idx = distinctPicks(population, galleryTop);
+        const float firstX = (idx.length - 1) * 0.5f * gallerySpacing;
 
-        const float firstX = (picks.length - 1) * 0.5f * gallerySpacing;
-
-        foreach (i, pick; picks)
+        foreach (i, k; idx)
         {
+            auto pick = population[k];
             enforce(!pick.frame.isNull,
                 "витрина: у выбранной особи не выращен каркас");
             const fr = pick.frame.get;
@@ -1386,6 +1371,8 @@ class BuggyScene: Scene
             // витрине остаётся только сдвиг в свою полосу по X (display-only).
             auto buggy = new Buggy(placedFrame(fr));
             drawBuggy(buggy, vec3(laneX, 0.0f, 0.0f) + backward * galleryBack);
+            writefln("витрина: #%d fit=%.4f nodes=%d wheels=%d",
+                k, pick.fitness, fr.nodes.length, fr.anchors.length);
         }
 
         galleryRoot.updateTransformationTopDown();

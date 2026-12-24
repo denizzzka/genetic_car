@@ -546,9 +546,17 @@ private void ensureServerImpl(const Buggy sample, double seconds,
     server_ = new MjWarpServer(worker, inPath, outPath, workDir, seconds);
 }
 
+/// Каталог обмена с воркером; отдельный путь позволяет гонять несколько
+/// процессов одновременно без перетирания общих файлов.
+private string defaultWorkDir()
+{
+    import std.process : environment;
+    return environment.get("GCAR_MJWARP_DIR", "/var/tmp/opencode");
+}
+
 /// Запустить пакет на GPU-воркере; воркер живёт до выхода процесса D.
 MjRunResult[] runMjWarpBatch(const Buggy[] buggies, double seconds,
-    const TerrainConfig tcfg, string workDir = "/var/tmp/opencode")
+    const TerrainConfig tcfg, string workDir = defaultWorkDir())
 {
     synchronized (serverLock_)
         return runMjWarpBatchImpl(buggies, seconds, tcfg, workDir);
@@ -593,7 +601,7 @@ struct MjLiveSnapshot
 
 /// Инициализировать живой заезд той же моделью и окном, что и headless.
 void mjLiveInit(const Buggy buggy, const TerrainConfig tcfg,
-    double seconds = 5.0, string workDir = "/var/tmp/opencode")
+    double seconds = 5.0, string workDir = defaultWorkDir())
 {
     synchronized (serverLock_)
     {
