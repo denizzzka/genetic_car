@@ -6,6 +6,7 @@ import std.exception : enforce;
 import std.file : read, write;
 import std.format : format;
 import std.math : abs, round;
+import std.typecons : Nullable;
 
 import dlib.math.vector : vec3;
 import dlib.math.quaternion : Quaternionf;
@@ -19,6 +20,7 @@ import frame.frame : Anchor, AnchorKind, Beam, BeamKind, EphemeralBeam,
 import genetics.chromosome : Chromosome, SegmentGenes, alleles,
     chromosomeError, chromosomeVersion, segmentGeneCount, speciesGeneCount;
 import genetics.growth : develop, growthGrammarVersion;
+import genetics.selection : Individual;
 
 /// Версия файла багги: старая версия не читается молча.
 enum uint buggyFileVersion = 2;
@@ -56,6 +58,9 @@ enum ulong growthFingerprint = growthFingerprintCalc();
 
 /// "GCAR" в little-endian.
 private enum uint buggyFileMagic = 0x52414347;
+/// "GCGN" в little-endian: целое поколение.
+private enum uint generationFileMagic = 0x4E474347;
+enum uint generationFileVersion = 1;
 
 /// Загруженный багги: каркас используется как есть, геном - для разведения.
 struct SavedBuggy
@@ -713,6 +718,131 @@ private struct Reader
     }
 }
 
+/// Сохранённое поколение: особи с геномами, каркасами и фитнесом.
+struct SavedGeneration
+{
+    Individual[] individuals;
+    size_t generation;
+    double simulateSeconds;
+}
+
+/// Записать всё поколение. Каркасы хранятся как есть, без перевыращивания.
+void saveGeneration(string path, const Individual[] pop,
+    size_t generation, double seconds)
+{
+    const ulong fingerprint = growthFingerprint;
+    ubyte[] bytes;
+    putU32(bytes, generationFileMagic);
+    putU32(bytes, generationFileVersion);
+    putU32(bytes, chromosomeVersion);
+    putU32(bytes, growthGrammarVersion);
+    putU32(bytes, frameVersion);
+    putU32(bytes, cast(uint) speciesGeneCount);
+    putU32(bytes, cast(uint) segmentGeneCount);
+    putU64(bytes, fingerprint);
+    putU64(bytes, cast(ulong) generation);
+    putF64(bytes, seconds);
+    putU32(bytes, cast(uint) pop.length);
+    foreach (e; pop)
+    {
+        enforce(!e.frame.isNull, "поколение: у особи нет каркаса");
+        putChromosome(bytes, e.chromosome);
+        bytes ~= serializeFrame(e.frame.get);
+        putF32(bytes, e.fitness);
+    }
+    write(path, bytes);
+}
+
+/// Прочитать поколение; проверяет версии, отпечаток кода роста и гены.
+SavedGeneration loadGeneration(string path)
+{
+    auto raw = cast(ubyte[]) read(path);
+    Reader r = Reader(raw);
+    enforce(r.u32() == generationFileMagic, "это не файл поколения");
+    enforce(r.u32() == generationFileVersion,
+        "версия файла поколения не поддерживается");
+    enforce(r.u32() == chromosomeVersion, "версия генома не поддерживается");
+    enforce(r.u32() == growthGrammarVersion,
+        "версия грамматики не поддерживается");
+    enforce(r.u32() == frameVersion, "версия каркаса не поддерживается");
+    enforce(r.u32() == speciesGeneCount && r.u32() == segmentGeneCount,
+        "раскладка генов не совпадает с текущей");
+    enforce(r.u64() == growthFingerprint,
+        "код выращивания багги изменился - файл из другой версии программы");
+    SavedGeneration outGen;
+    outGen.generation = cast(size_t) r.u64();
+    outGen.simulateSeconds = r.f64();
+    const uint count = r.u32();
+    outGen.individuals.length = count;
+    foreach (ref e; outGen.individuals)
+    {
+        e.chromosome = readChromosome(r);
+        e.frame = Nullable!Frame(readFrame(r));
+        e.fitness = r.f32();
+        const why = chromosomeError(e.chromosome);
+        enforce(why is null, "геном: " ~ why);
+        const frameWhy = frameError(e.frame.get);
+        enforce(frameWhy is null, "каркас: " ~ frameWhy);
+    }
+    r.expectEnd();
+    return outGen;
+}
+
+private void putChromosome(ref ubyte[] bytes, const Chromosome c)
+{
+    static foreach (i; 0 .. speciesGeneCount)
+        putF32(bytes, c.species.tupleof[i]);
+    putU32(bytes, cast(uint) c.segments.length);
+    foreach (seg; c.segments)
+        static foreach (i; 0 .. segmentGeneCount)
+            putF32(bytes, seg.tupleof[i]);
+}
+
+private Chromosome readChromosome(ref Reader r)
+{
+    Chromosome c;
+    static foreach (i; 0 .. speciesGeneCount)
+        c.species.tupleof[i] = r.f32();
+    c.segments = new SegmentGenes[r.u32()];
+    foreach (ref seg; c.segments)
+        static foreach (i; 0 .. segmentGeneCount)
+            seg.tupleof[i] = r.f32();
+    return c;
+}
+
+private Frame readFrame(ref Reader r)
+{
+    Frame f;
+    const uint nodeCount = r.u32();
+    f.nodes.length = nodeCount;
+    foreach (ref n; f.nodes)
+        n.pos = vec3(r.f32(), r.f32(), r.f32());
+    const uint beamCount = r.u32();
+    f.beams.length = beamCount;
+    foreach (i; 0 .. beamCount)
+    {
+        const uint a = r.u32();
+        const uint b = r.u32();
+        const ubyte isBeam = r.u8();
+        const float radius = r.f32();
+        const ubyte kind = r.u8();
+        enforce(isBeam <= 1, "флаг балки негоден");
+        f.beams[i] = isBeam
+            ? cast(EphemeralBeam) new Beam(a, b, radius, cast(BeamKind) kind)
+            : new EphemeralBeam(a, b);
+    }
+    const uint anchorCount = r.u32();
+    f.anchors.length = anchorCount;
+    foreach (ref a; f.anchors)
+    {
+        a.node = r.u32();
+        a.kind = cast(AnchorKind) r.u8();
+        a.radius = r.f32();
+    }
+    f.motorPower = r.f32();
+    return f;
+}
+
 unittest
 {
     import std.exception : assertThrown;
@@ -923,4 +1053,34 @@ unittest
         "камера не пережила файл");
     assert(frameFingerprint(loaded.buggy.frame) == saved.frameHash,
         "каркас сцены не пережил файл");
+}
+
+unittest
+{
+    import std.file : remove;
+
+    Frame f;
+    f.nodes ~= Node(vec3(0.0f, 0.0f, 0.5f));
+    f.nodes ~= Node(vec3(0.6f, 0.0f, 0.3f));
+    f.nodes ~= Node(vec3(-0.6f, 0.0f, 0.3f));
+    f.beams ~= new Beam(1, 2);
+    f.beams ~= new Beam(0, 1);
+    f.anchors ~= Anchor(1, AnchorKind.motorWheel);
+    f.anchors ~= Anchor(2, AnchorKind.wheel);
+    f.motorPower = 100.0f;
+
+    Individual[] pop = [
+        Individual(Chromosome.init, Nullable!Frame(f), 0.42f),
+        Individual(Chromosome.init, Nullable!Frame(f), 0.17f),
+    ];
+    const path = "/var/tmp/opencode/gen_roundtrip.gcar";
+    saveGeneration(path, pop, 7, 15.0);
+    const auto loaded = loadGeneration(path);
+    assert(loaded.generation == 7 && loaded.simulateSeconds == 15.0);
+    assert(loaded.individuals.length == 2);
+    assert(loaded.individuals[0].fitness == 0.42f);
+    assert(loaded.individuals[1].fitness == 0.17f);
+    assert(frameFingerprint(loaded.individuals[0].frame.get)
+        == frameFingerprint(f));
+    remove(path);
 }

@@ -371,19 +371,109 @@ class BuggyScene: Scene
         stats_ = GenerationStats.init;
     }
 
-    private string buggyFilePath() @property
+    private string latestFile(const string dir, const string pattern)
     {
-        return processEnv.get("GCAR_BUGGY_FILE", "buggy.gcar");
+        import std.file : dirEntries, SpanMode;
+        import std.algorithm : sort;
+        string[] matches;
+        foreach (e; dirEntries(dir, pattern, SpanMode.shallow))
+            matches ~= e.name;
+        sort(matches);
+        return matches.length ? matches[$ - 1] : null;
     }
 
-    /// K: сохранить лучшего индивида текущего поколения вместе с геномом.
+    private static string timestampedPath(const string path)
+    {
+        import std.datetime.systime : Clock;
+        import std.datetime.date : DateTime;
+        import std.format : format;
+        import std.path : extension, stripExtension;
+        import std.ascii : isDigit;
+        string base = stripExtension(path);
+        const ext = extension(path);
+        // Если имя уже несёт суффикс -YYYYMMDD-HHMMSS, заменяем его, а не
+        // приклеиваем второй.
+        if (base.length >= 16 && base[$ - 16] == '-' && base[$ - 7] == '-')
+        {
+            bool digits = true;
+            foreach (k; 0 .. 16)
+                if (k != 0 && k != 9 && !isDigit(base[$ - 16 + k]))
+                    digits = false;
+            if (digits)
+                base = base[0 .. $ - 16];
+        }
+        const t = cast(DateTime) Clock.currTime();
+        return format("%s-%04d%02d%02d-%02d%02d%02d%s", base,
+            t.year, t.month, t.day, t.hour, t.minute, t.second, ext);
+    }
+
+    private string buggyFilePath() @property
+    {
+        const env = processEnv.get("GCAR_BUGGY_FILE", "");
+        if (env.length)
+            return env;
+        import std.file : exists;
+        if (exists("buggy.gcar"))
+            return "buggy.gcar";
+        const latest = latestFile(".", "buggy-*.gcar");
+        return latest.length ? latest : "buggy.gcar";
+    }
+
+    private string generationFilePath() @property
+    {
+        const env = processEnv.get("GCAR_GEN_FILE", "");
+        if (env.length)
+            return env;
+        import std.file : exists;
+        if (exists("generation.gcar"))
+            return "generation.gcar";
+        const latest = latestFile(".", "generation-*.gcar");
+        return latest.length ? latest : "generation.gcar";
+    }
+
+    /// K: сохранить лучшего индивида с датой и временем в имени файла.
     private void saveCurrentBuggy()
     {
         if (population.length == 0 || population[0].frame.isNull)
             return;
-        saveBuggy(buggyFilePath, population[0].chromosome,
-            population[0].frame.get);
-        writefln("багги сохранён: %s", buggyFilePath);
+        const path = timestampedPath(buggyFilePath);
+        saveBuggy(path, population[0].chromosome, population[0].frame.get);
+        writefln("багги сохранён: %s", path);
+    }
+
+    /// O: сохранить всё поколение с датой и временем в имени файла.
+    private void saveCurrentGeneration()
+    {
+        if (population.length == 0)
+        {
+            writefln("нет поколения для сохранения");
+            return;
+        }
+        const path = timestampedPath(generationFilePath);
+        saveGeneration(path, population, generation,
+            evolutionConfig.simulateSeconds);
+        writefln("поколение %d сохранено: %s", generation, path);
+    }
+
+    /// Shift+O: восстановить всё поколение вместе с номером и окном заезда.
+    private void loadGenerationIntoPopulation()
+    {
+        const path = generationFilePath;
+        auto saved = loadGeneration(path);
+        population = saved.individuals.dup;
+        cur = population.dup;
+        generation = saved.generation;
+        evolutionConfig.simulateSeconds = saved.simulateSeconds;
+        liveRunSeconds = saved.simulateSeconds;
+        batchIsPopulation_ = false;
+        liveBatch = null;
+        liveBatchIdx = 0;
+        liveOrder = null;
+        if (visualize_)
+            stopLiveCar();
+        buildGallery();
+        logGeneration();
+        writefln("поколение %d загружено: %s", generation, path);
     }
 
     /// L: загрузить багги и поставить его в популяцию - дальше он участвует
@@ -554,8 +644,10 @@ class BuggyScene: Scene
             liveSpeedIndex = (liveSpeedIndex + 1) % liveSpeeds.length;
             writefln("живой заезд: ускорение %.0fx", liveSpeeds[liveSpeedIndex]);
         }
-        const bool shiftHeld = eventManager.keyDown[KEY_LSHIFT]
-            || eventManager.keyDown[KEY_RSHIFT];
+        // keyDown в dagon живёт только кадр нажатия; keyPressed - состояние
+        // удержания, поэтому Shift+K/L/O работают при обычном нажатии.
+        const bool shiftHeld = eventManager.keyPressed[KEY_LSHIFT]
+            || eventManager.keyPressed[KEY_RSHIFT];
         if (eventManager.keyDown[KEY_K])
         {
             if (shiftHeld)
@@ -569,6 +661,13 @@ class BuggyScene: Scene
                 loadScene();
             else
                 loadBuggyIntoPopulation();
+        }
+        if (keyTapped(KEY_O))
+        {
+            if (shiftHeld)
+                loadGenerationIntoPopulation();
+            else
+                saveCurrentGeneration();
         }
 
 
