@@ -52,7 +52,7 @@ def save_state_kernel(
 @wp.kernel(module="unique", enable_backward=False)
 def restore_state_kernel(
     buf: wp.array3d[float],
-    slot_arr: wp.array1d[wp.int32],
+    step_arr: wp.array1d[wp.int32],
     qpos: wp.array2d[float],
     qvel: wp.array2d[float],
     dtime: wp.array1d[float],
