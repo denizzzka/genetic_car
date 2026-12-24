@@ -403,18 +403,19 @@ def fused_step(
         lc = wp.vec3(p_beam_c[w, bi, 0], p_beam_c[w, bi, 1], p_beam_c[w, bi, 2])
         if bid == worker.B_STEER:
             rel = wp.vec3(lc.x - piv.x, lc.y - piv.y, lc.z - piv.z)
-            xpos[w, bid] = pivot_w_est + qrot(q_steer_0, qrot(q, rel))
-            xquat[w, bid] = q_front_0
+            bc = pivot_w_est + qrot(q_steer_0, qrot(q, rel))
+            bq = q_front_0
         else:
-            xpos[w, bid] = root + qrot(q, lc)
-            xquat[w, bid] = q
-        if beam_grounded(xpos[w, bid],
+            bc = root + qrot(q, lc)
+            bq = q
+        if beam_grounded(bc,
                          wp.vec3(p_beam_dir[w, bi, 0], p_beam_dir[w, bi, 1],
                                  p_beam_dir[w, bi, 2]),
                          p_beam_half[w, bi], p_beam_rad[w, bi],
-                         xquat[w, bid], grid, grid_meta):
+                         bq, grid, grid_meta):
             m_done[w] = 1
             m_outcome[w] = 4
+            m_step[w] = step + 1
             return
 
     focus = fsum / float(n_active) if n_active > 0 else wp.vec2(root.x, root.y)
@@ -517,6 +518,7 @@ def fused_step(
             if center.z < h + WHEEL_BELOW:
                 m_done[w] = 1
                 m_outcome[w] = 5
+                m_step[w] = step + 1
                 return
             eps = 0.05
             hx = (height_sample(center.x + eps, center.y, grid, grid_meta)
