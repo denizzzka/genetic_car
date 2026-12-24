@@ -5,7 +5,7 @@ import dagon.core.keycodes;
 import dagon.core.time;
 import core.thread : Thread;
 import core.atomic : atomicStore, atomicLoad;
-import std.algorithm : canFind, min, max, map, sort;
+import std.algorithm : canFind, min, max, map;
 import std.math : atan2, abs, isFinite;
 import std.exception : enforce;
 import std.array : array;
@@ -794,11 +794,16 @@ class BuggyScene: Scene
         if (liveBatch !is next)
         {
             liveBatch = next;
-            liveOrder = new size_t[next.length];
+            // N идёт по разнообразию форм от чемпиона, а не по фитнесу:
+            // при клонах и схожих элитах сортировка по фитнесу давала
+            // одну и ту же машину подряд.
+            Individual[] cand;
+            cand.reserve(next.length);
             foreach (k; 0 .. next.length)
-                liveOrder[k] = k;
-            liveOrder.sort!((a, b) => batch.res[batch.physIdx[a]].fitness
-                > batch.res[batch.physIdx[b]].fitness);
+                cand ~= batch.res[batch.physIdx[k]];
+            liveOrder = diverseOrder(cand);
+            if (liveOrder.length == 0)
+                return false;
             liveBatchIdx = 0;
         }
         if (liveBatchIdx >= liveOrder.length)
@@ -811,9 +816,9 @@ class BuggyScene: Scene
             if (frame.anchors.length < 2 || !canDrive(frame))
                 continue;
             spawnLiveBuggy(frame);
-            writefln("live: следующая машина #%d fit=%.4f (из %d)",
+            writefln("live: следующая машина #%d fit=%.4f nodes=%d wheels=%d (из %d)",
                 batch.physIdx[attempt], batch.res[batch.physIdx[attempt]].fitness,
-                liveOrder.length);
+                frame.nodes.length, frame.anchors.length, liveOrder.length);
             liveBatchIdx = (pos + 1) % liveOrder.length;
             return true;
         }

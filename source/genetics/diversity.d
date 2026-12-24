@@ -119,10 +119,9 @@ double featureDistance(const FrameFeatures a, const FrameFeatures b)
     return sqrt(sum);
 }
 
-/// Индексы `count` наиболее отличающихся особей: жадный farthest-first.
-/// Первой берётся лучшая по фитнесу, затем та, что дальше всего от уже
-/// выбранных (разрыв по форме), то есть витрина всегда включает чемпиона.
-size_t[] distinctPicks(const Individual[] pop, size_t count)
+/// Все пригодные особи в порядке убывания отличия от уже выбранных:
+/// первым чемпион, затем самая непохожая на него и т.д. Клоны идут в конец.
+size_t[] diverseOrder(const Individual[] pop)
 {
     size_t[] valid;
     FrameFeatures[] feats;
@@ -135,13 +134,13 @@ size_t[] distinctPicks(const Individual[] pop, size_t count)
         valid ~= i;
         feats ~= frameFeatures(e.frame.get);
     }
-    if (valid.length == 0 || count == 0)
+    if (valid.length == 0)
         return null;
 
     size_t[] picked;
     size_t[] chosen;
-    picked.reserve(min(count, valid.length));
-    chosen.reserve(min(count, valid.length));
+    picked.reserve(valid.length);
+    chosen.reserve(valid.length);
 
     size_t best = 0;
     foreach (k; 1 .. valid.length)
@@ -150,7 +149,7 @@ size_t[] distinctPicks(const Individual[] pop, size_t count)
     picked ~= best;
     chosen ~= valid[best];
 
-    while (chosen.length < count && chosen.length < valid.length)
+    while (chosen.length < valid.length)
     {
         size_t next = size_t.max;
         double bestGap = -1.0;
@@ -177,6 +176,15 @@ size_t[] distinctPicks(const Individual[] pop, size_t count)
         chosen ~= valid[next];
     }
     return chosen;
+}
+
+/// Индексы `count` наиболее отличающихся особей: жадный farthest-first.
+/// Первой берётся лучшая по фитнесу, затем та, что дальше всего от уже
+/// выбранных (разрыв по форме), то есть витрина всегда включает чемпиона.
+size_t[] distinctPicks(const Individual[] pop, size_t count)
+{
+    const order = diverseOrder(pop);
+    return order[0 .. min(count, order.length)].dup;
 }
 
 unittest
