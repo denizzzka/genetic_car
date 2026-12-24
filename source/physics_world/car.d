@@ -1714,9 +1714,10 @@ version (unittest)
             const vec3 dir = b.worldRotation.rotate(Vector3f(0.0f, 1.0f, 0.0f));
             const float half = beamLen[i] * 0.5f;
             const float radius = asBeam(fr.beams[i]).radius;
-            // Балка прямая: ниже земли может оказаться любой из концов, а не
-            // только тот, что смотрит в -Y тела.
-            foreach (end; [b.worldPosition - dir * half, b.worldPosition + dir * half])
+            // Балка прямая: ниже земли может оказаться любой из концов или
+            // середина на выпуклом бугре, а не только один из концов.
+            foreach (end; [b.worldPosition - dir * half, b.worldPosition,
+                           b.worldPosition + dir * half])
                 if (heightOf(end) - radius < groundHeightAt(end) - beamGroundEps)
                 {
                     addFailBeam(i);

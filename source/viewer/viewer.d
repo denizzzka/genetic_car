@@ -144,8 +144,6 @@ class BuggyScene: Scene
     private FreeviewComponent freeview;
     private bool liveFailed_;
 
-    /// Виновники схода: их не скрывает моргание.
-    private bool[] liveNoBlink_;
 
     /// V: показывать ли живой заезд текущего поколения (визуализация).
     private bool visualize_;
@@ -153,10 +151,6 @@ class BuggyScene: Scene
     /// G-стоп: серию поколений доиграть и остановиться.
     private bool stopRequested_;
 
-    /// Секунд реального времени после схода живого заезда: машина моргает
-    /// (видима/скрыта) на этой частоте в ожидании переключения по N.
-    private double liveFailTime;
-    private enum float liveBlinkHz = 2.0f;
 
     /// Визуализатор процедурной поверхности (общий shared-кэш с фитнесом).
     private TerrainVisualizer terrainVis;
@@ -405,6 +399,12 @@ class BuggyScene: Scene
             population ~= loaded;
         if (cur.length)
             cur[0] = loaded;
+        batchIsPopulation_ = false;
+        liveBatch = null;
+        liveBatchIdx = 0;
+        liveOrder = null;
+        if (visualize_)
+            stopLiveCar();
         buildGallery();
         logGeneration();
         writefln("багги загружен: %s", buggyFilePath);
@@ -772,8 +772,8 @@ class BuggyScene: Scene
             liveOrder = new size_t[next.length];
             foreach (k; 0 .. next.length)
                 liveOrder[k] = k;
-            liveOrder.sort!((a, b) => batch.res[batch.physIdx[b]].fitness
-                > batch.res[batch.physIdx[a]].fitness);
+            liveOrder.sort!((a, b) => batch.res[batch.physIdx[a]].fitness
+                > batch.res[batch.physIdx[b]].fitness);
             liveBatchIdx = 0;
         }
         if (liveBatchIdx >= liveOrder.length)
@@ -830,8 +830,6 @@ class BuggyScene: Scene
         liveSimTime = 0.0;
         liveTimeDebt = 0.0;
         liveFailed_ = false;
-        liveFailTime = 0.0;
-        liveNoBlink_.length = 0;
         liveHistory.clear();
         liveRetry.reset();
 
@@ -895,13 +893,7 @@ class BuggyScene: Scene
         }
 
         if (liveFailed_)
-        {
-            // Сход: физика заморожена (машина стоит на месте), остаток заезда
-            // машина моргает с liveBlinkHz Гц до переключения по N.
-            liveFailTime += dt;
-            setLiveVisible((cast(int)(liveFailTime * 2.0 * liveBlinkHz) & 1) == 0);
             return;
-        }
 
         // Кадр несёт своё время, а шаг движка может быть мельче: остаток
         // копится и добирается следующим кадром. Потолка шагов нет — если
@@ -958,8 +950,6 @@ class BuggyScene: Scene
                 liveRetry.reset();
                 liveHistory.clear();
                 liveFailed_ = true;
-                liveFailTime = 0.0;
-                markFailureParts();
                 writefln("live (mjwarp): заезд оборван (%s) - машина заморожена, ждём N",
                     cast(string) why);
                 return;
@@ -971,7 +961,6 @@ class BuggyScene: Scene
                 liveRetry.reset();
                 liveHistory.clear();
                 liveFailed_ = true;
-                liveFailTime = 0.0;
                 writefln("live (mjwarp): откаты запрещены на первом участке");
                 return;
             }
@@ -997,11 +986,6 @@ class BuggyScene: Scene
             liveRetry.reset();
             liveHistory.clear();
             liveFailed_ = true;
-            liveFailTime = 0.0;
-            markFailureParts();
-            if (stepFailure == RunOutcome.cabinGround
-                && liveCabIdx_ < liveNoBlink_.length)
-                liveNoBlink_[liveCabIdx_] = true;
             writefln("live: заезд оборван (%s) - машина заморожена, ждём N",
                 cast(string) stepFailure);
             return;
@@ -1014,7 +998,6 @@ class BuggyScene: Scene
             liveRetry.reset();
             liveHistory.clear();
             liveFailed_ = true;
-            liveFailTime = 0.0;
             writefln("live: откаты запрещены на первом участке");
             return;
         }
@@ -1076,8 +1059,6 @@ class BuggyScene: Scene
         if (liveRetry.attempts != attemptsBefore)
             liveTimeDebt = 0.0;
         liveFailed_ = false;
-        liveFailTime = 0.0;
-        liveNoBlink_.length = 0;
 
         // Повторный сход внутри окна не начинает новую попытку - не шумим.
         if (liveRetry.attempts != attemptsBefore)
@@ -1096,32 +1077,6 @@ class BuggyScene: Scene
         return true;
     }
 
-    /// Виновники схода остаются видимыми: балки и колёса, которые движок
-    /// отметил при обрыве. Остальная машина моргает.
-    private void markFailureParts()
-    {
-        liveNoBlink_ = new bool[liveCar.length];
-        const Frame fr = livePhysics.frame;
-        const auto badBeams = livePhysics.failureBeams();
-        size_t k;
-        foreach (i, b; fr.beams)
-            if (cast(Beam) b !is null)
-            {
-                if (badBeams.canFind(i))
-                    liveNoBlink_[k] = true;
-                ++k;
-            }
-        foreach (wi; livePhysics.failureWheels())
-            if (k + wi < liveNoBlink_.length)
-                liveNoBlink_[k + wi] = true;
-    }
-
-    private void setLiveVisible(const bool on)
-    {
-        foreach (i, e; liveCar)
-            e.visible = (i < liveNoBlink_.length && liveNoBlink_[i]) || on;
-    }
-
     private void removeLiveEntities()
     {
         removeLiveEphemeral();
@@ -1131,7 +1086,6 @@ class BuggyScene: Scene
             carRoot.removeChild(e);
         }
         liveCar.length = 0;
-        liveNoBlink_.length = 0;
         liveCabIdx_ = size_t.max;
     }
 

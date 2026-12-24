@@ -136,15 +136,17 @@ def route_sample(focus: wp.vec2, route: wp.array2d[float],
 
 
 @wp.func
-def beam_failed(p: wp.vec3, s: wp.vec3, half: float, rad: float,
-                q: wp.quat, root: wp.vec3, grid: wp.array1d[float],
-                meta: wp.array1d[float]) -> bool:
-    center = worker.rot_vec_quat(p, q) + root
+def beam_grounded(center: wp.vec3, s: wp.vec3, half: float, rad: float,
+                  q: wp.quat, grid: wp.array1d[float],
+                  meta: wp.array1d[float]) -> bool:
     e0 = worker.rot_vec_quat(s * half, q) + center
     e1 = worker.rot_vec_quat(s * -half, q) + center
     g0 = height_sample(e0.x, e0.y, grid, meta)
     g1 = height_sample(e1.x, e1.y, grid, meta)
-    return (e0.z - rad < g0 - BEAM_GROUND_EPS) or (e1.z - rad < g1 - BEAM_GROUND_EPS)
+    gc = height_sample(center.x, center.y, grid, meta)
+    return ((e0.z - rad < g0 - BEAM_GROUND_EPS)
+            or (e1.z - rad < g1 - BEAM_GROUND_EPS)
+            or (center.z - rad < gc - BEAM_GROUND_EPS))
 
 
 @wp.func
@@ -406,11 +408,11 @@ def fused_step(
         else:
             xpos[w, bid] = root + qrot(q, lc)
             xquat[w, bid] = q
-        if beam_failed(lc,
-                       wp.vec3(p_beam_dir[w, bi, 0], p_beam_dir[w, bi, 1],
-                               p_beam_dir[w, bi, 2]),
-                       p_beam_half[w, bi], p_beam_rad[w, bi],
-                       xquat[w, bid], xpos[w, bid], grid, grid_meta):
+        if beam_grounded(xpos[w, bid],
+                         wp.vec3(p_beam_dir[w, bi, 0], p_beam_dir[w, bi, 1],
+                                 p_beam_dir[w, bi, 2]),
+                         p_beam_half[w, bi], p_beam_rad[w, bi],
+                         xquat[w, bid], grid, grid_meta):
             m_done[w] = 1
             m_outcome[w] = 4
             return
