@@ -503,11 +503,11 @@ class BuggyScene: Scene
         }
 
         // Камера-орбита плавно ведёт центр массы живой машины; угол обзора
-        // остаётся за мышью (повороты/зум не сбрасываются). Точка орбиты в
-        // FreeviewComponent инвертирована (см. targetEntity: target = -pos),
-        // поэтому передаём позицию с минусом.
+        // остаётся за мышью. Точка орбиты в FreeviewComponent инвертирована
+        // (см. targetEntity: target = -pos), поэтому передаём позицию с минусом.
         if (freeview !is null)
         {
+            clampCamera();
             if (fakeCarMode_)
             {
                 freeview.setTargetSmooth(-carToScenePos(fakeFocus_));
@@ -713,6 +713,25 @@ class BuggyScene: Scene
 
     /// Короткое нажатие из очереди событий кадра: keyPressed/keyDown
     /// теряют тап, если keydown и keyup попали в один кадр.
+    private static float wrapDegrees(float deg)
+    {
+        deg = deg % 360.0f;
+        if (deg > 180.0f)
+            deg -= 360.0f;
+        if (deg < -180.0f)
+            deg += 360.0f;
+        return deg;
+    }
+
+    /// Мышь в dagon не ограничивает зум и накопление поворота: без этого
+    /// камера проходит сквозь цель и показывает чёрный экран.
+    private void clampCamera()
+    {
+        freeview.distanceToTagret = clamp(freeview.distanceToTagret, 3.0f, 40.0f);
+        freeview.rotation.x = clamp(wrapDegrees(freeview.rotation.x), -85.0f, 85.0f);
+        freeview.rotation.y = wrapDegrees(freeview.rotation.y);
+    }
+
     private bool keyTapped(const int code)
     {
         foreach (e; eventManager.eventQueue[0 .. eventManager.numEvents])
@@ -846,7 +865,13 @@ class BuggyScene: Scene
         // позиции — за это время машина уезжает по экрану в одну сторону,
         // а террайн (окно уже перецентрировано) выглядит «едущим » в другую.
         if (freeview !is null)
+        {
+            // Возврат к нормальному ракурсу: накопленные мышью поворот и
+            // отрицательный зум уводили камеру под рельеф при каждом V/N.
+            freeview.setRotation(30.0f, -45.0f, 0.0f);
+            freeview.setZoom(15.0f);
             freeview.setTarget(-carToScenePos(livePhysics.worldFocus));
+        }
 
         // По одному цилиндру на каждую физическую балку каркаса: порядок
         // совпадает с BeamState[] из beamStates() (по Frame.beams).
