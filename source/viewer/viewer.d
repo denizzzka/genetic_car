@@ -405,6 +405,12 @@ class BuggyScene: Scene
             population ~= loaded;
         if (cur.length)
             cur[0] = loaded;
+        batchIsPopulation_ = false;
+        liveBatch = null;
+        liveBatchIdx = 0;
+        liveOrder = null;
+        if (visualize_)
+            stopLiveCar();
         buildGallery();
         logGeneration();
         writefln("багги загружен: %s", buggyFilePath);
@@ -772,8 +778,8 @@ class BuggyScene: Scene
             liveOrder = new size_t[next.length];
             foreach (k; 0 .. next.length)
                 liveOrder[k] = k;
-            liveOrder.sort!((a, b) => batch.res[batch.physIdx[b]].fitness
-                > batch.res[batch.physIdx[a]].fitness);
+            liveOrder.sort!((a, b) => batch.res[batch.physIdx[a]].fitness
+                > batch.res[batch.physIdx[b]].fitness);
             liveBatchIdx = 0;
         }
         if (liveBatchIdx >= liveOrder.length)
