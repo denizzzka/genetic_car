@@ -513,9 +513,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     // Зачёт — дожившим и остановившимся (переворот, застревание, кабина
     // коснулась земли) по пройденной дистанции; развалившийся каркас — 0.
     if (!structuralFailure(r.why))
-        // Сход с трассы - дисквалификация без всяких процентов.
-        if (r.why != RunOutcome.offCourse)
-            r.score = finishScore(farthest, seconds, reachTime, lateral, energy);
+        r.score = finishScore(farthest, seconds, reachTime, lateral, energy);
     if (r.why != RunOutcome.none)
         return r;
 
@@ -524,8 +522,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
 }
 
 /// Счёт заезда: дистанция главная; при равной дистанции выигрывает более
-/// быстрый доезд (бонус не более physicsTimeTiebreak). Сход с трассы
-/// дисквалифицируется отдельно, без процентов.
+/// быстрый доезд (бонус не более physicsTimeTiebreak). Энергия не влияет.
 float finishScore(double farthest, double seconds, double reachTime,
     float lateral, double energy)
 {
@@ -551,7 +548,7 @@ unittest
 unittest
 {
     // finishScore: дистанция главная, равная дистанция решается скоростью,
-    // энергия не влияет.
+    // энергия не влияет, вне коридора счёт падает.
     const float eps = 1e-5f;
     assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f, 0.0) - 1.0f) < eps);
     assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f, 0.0) - 0.5f) < eps);
@@ -563,6 +560,7 @@ unittest
         - finishScore(18.0, 3.0, 2.0, 0.0f, 0.0)) < eps);
     assert(finishScore(12.0, 3.0, 3.0, 100.0f, 0.0) < 0.01f);
     assert(abs(finishScore(0.0, 3.0, 3.0, 0.0f, 0.0) - 0.0f) < eps);
+    assert(finishScore(12.0, 3.0, 3.0, 100.0f, 0.0) < 0.01f);
 }
 
 /// Доля узлов, у которых есть зеркальный партнёр через плоскость X=0.
