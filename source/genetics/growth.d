@@ -21,10 +21,10 @@ import frame.cockpit : beamHitsCabin, cockpitFrameContext,
     cockpitFrameBeamCount, cockpitFrameNodeCount, cockpitGeometry,
     cockpitMountNodes, wheelHitsCabin;
 import genetics.fitness : maxBeamCount;
-import genetics.chromosome : Chromosome, SegmentGenes, normalized;
+import genetics.chromosome : Chromosome, SegmentGenes, alleles, normalized;
 
 /// Версия правил роста: меняется при правках констант или алгоритма.
-enum uint growthGrammarVersion = 1;
+enum uint growthGrammarVersion = 2;
 
 /*
  * Рост каркаса по Nodal/Lefty.
@@ -622,10 +622,86 @@ Nullable!Frame develop(const Chromosome chr)
 
     placeWheels(g);
 
+    // ВРЕМЕННО: тестовый шарнир на задней оси основателя (шестиколёсная
+    // тележка трёхосного грузовика, предел ±20°). Убрать, когда шарниры
+    // станут эволюционирующим геном грамматики.
+    if (alleles(chr) == alleles(Chromosome.init))
+        attachFounderBogie(g.f);
+
     // Машина без колёс не едет: null — сигнал отбору, что хромосома мертва.
     if (g.f.anchors.length < 2)
         return Nullable!Frame.init;
     return Nullable!Frame(g.f);
+}
+
+/// ВРЕМЕННО: прикрепить к основателю качающуюся заднюю тележку на одном
+/// ограниченном шарнире вокруг поперечной оси X (6 колёс: 2 спереди, 4 сзади).
+private void attachFounderBogie(ref Frame f)
+{
+    import std.algorithm : max, canFind;
+    import frame.frame : Joint, Beam;
+
+    size_t rightRear = size_t.max, leftRear = size_t.max;
+    float rearY = -float.max;
+    foreach (a; f.anchors)
+    {
+        const p = f.nodes[a.node].pos;
+        if (p.y > rearY + 1e-4f)
+        {
+            rearY = p.y;
+            rightRear = a.node;
+            leftRear = size_t.max;
+        }
+        else if (abs(p.y - rearY) < 1e-4f && p.x < f.nodes[rightRear].pos.x)
+            leftRear = a.node;
+    }
+    if (rightRear == size_t.max || leftRear == size_t.max)
+        return;
+
+    const float outerX = abs(f.nodes[rightRear].pos.x);
+    const float rearZ = f.nodes[rightRear].pos.z;
+    const float wheelR = f.anchors[0].radius;
+    const float secondY = rearY + 0.65f;
+
+    // Опорный узел рамы, ближайший к тележке по курсу.
+    size_t spine = 0;
+    float spineY = -float.max;
+    foreach (i, n; f.nodes)
+        if (abs(n.pos.x) < 0.05f && n.pos.y > -1.0f && n.pos.y < rearY
+            && n.pos.y > spineY)
+        {
+            spine = i;
+            spineY = n.pos.y;
+        }
+
+    const size_t pivot = f.nodes.length;
+    f.nodes ~= Node(vec3(0.0f, rearY, rearZ + 0.30f));
+    const float rad = 0.045f;
+    f.beams ~= new Beam(spine, pivot, rad);
+
+    // Обе задние оси (существующая и новая) входят в дочернее тело тележки.
+    size_t[] child = [pivot];
+    foreach (a; f.anchors)
+        if (abs(f.nodes[a.node].pos.y - rearY) < 1e-4f
+            && !child.canFind(a.node))
+            child ~= a.node;
+
+    size_t[2] axle2;
+    foreach (k, x; [outerX, -outerX])
+    {
+        axle2[k] = cast(size_t) f.nodes.length;
+        f.nodes ~= Node(vec3(x, secondY, rearZ));
+        child ~= axle2[k];
+        f.anchors ~= Anchor(axle2[k], AnchorKind.motorWheel, wheelR);
+    }
+    f.beams ~= new Beam(axle2[0], axle2[1], rad);
+    f.beams ~= new Beam(pivot, axle2[0], rad);
+    f.beams ~= new Beam(pivot, axle2[1], rad);
+    f.beams ~= new Beam(rightRear, axle2[0], rad);
+    f.beams ~= new Beam(leftRear, axle2[1], rad);
+
+    const float limit = 20.0f * PI / 180.0f;
+    f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f), -limit, limit, child);
 }
 
 /// Один такт роста: каждый конец сам выбирает, куда ему расти. `true`, если
@@ -952,6 +1028,7 @@ unittest
     assert(motor >= 1, "без ведущего колеса машина не едет");
     assert(passive == 2, "ровно два пассивных колеса на концах вилки");
     assert(f.motorPower == founder.motorPower, "сила мотора — из гена");
+    import std.stdio : writeln;
     assert(buggyFitness(f) > 0.0f, "основатель обязан быть жизнеспособен");
 
     // Симметрия по X: каждый узел имеет зеркальный относительно срединной

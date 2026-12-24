@@ -6,7 +6,7 @@ import dlib.math.vector;
 import physics_world.wheel : defaultWheelRadius;
 
 /// Версия раскладки каркаса: меняется вместе с полями Frame/Beam/Anchor.
-enum uint frameVersion = 1;
+enum uint frameVersion = 2;
 
 /*
  * Система координат каркаса задаётся его собственным ортонормированным
@@ -48,6 +48,17 @@ enum AnchorKind { wheel, motorWheel }
 struct Node
 {
     vec3 pos;
+}
+
+/// Ограниченный шарнир между рамой и дочерним телом (тележкой).
+/// Ось задаёт плоскость вращения, углы - пределы в радианах.
+struct Joint
+{
+    size_t pivot;
+    vec3 axis;
+    float minAngle;
+    float maxAngle;
+    size_t[] childNodes;
 }
 
 /// Якорь (колесо), прикреплённый к узлу по индексу.
@@ -107,6 +118,7 @@ struct Frame
     Node[] nodes;
     EphemeralBeam[] beams;
     Anchor[] anchors;
+    Joint[] joints;
 
     /// Наследуемая сила мотор-колёс при базовом газе, Н·м (ген `motorPower`).
     /// Знак задаёт направление привода: отрицательный момент едет в обратную
@@ -236,6 +248,20 @@ string frameError(const Frame f)
             return "неизвестный тип якоря";
         if (!isFinite(a.radius) || a.radius <= 0.0f)
             return "радиус колеса негоден";
+    }
+    foreach (j; f.joints)
+    {
+        if (j.pivot >= f.nodes.length)
+            return "шарнир ссылается на негодный узел";
+        if (j.minAngle >= j.maxAngle || !isFinite(j.minAngle)
+            || !isFinite(j.maxAngle))
+            return "негодные пределы угла шарнира";
+        if (!isFinite(j.axis.x) || !isFinite(j.axis.y) || !isFinite(j.axis.z)
+            || j.axis.length < 1e-6f)
+            return "негодная ось шарнира";
+        foreach (n; j.childNodes)
+            if (n >= f.nodes.length)
+                return "дочернее тело шарнира ссылается на негодный узел";
     }
     if (!isFinite(f.motorPower))
         return "момент мотора не конечен";

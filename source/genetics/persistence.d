@@ -17,13 +17,13 @@ import physics_world.terrain : TerrainConfig;
 
 import frame.frame : Anchor, AnchorKind, Beam, BeamKind, EphemeralBeam,
     Frame, Node, frameError, frameVersion;
-import genetics.chromosome : Chromosome, SegmentGenes, alleles,
+import genetics.chromosome : Chromosome, SegmentGenes, alleles, maxSegments,
     chromosomeError, chromosomeVersion, segmentGeneCount, speciesGeneCount;
 import genetics.growth : develop, growthGrammarVersion;
 import genetics.selection : Individual;
 
 /// Версия файла багги: старая версия не читается молча.
-enum uint buggyFileVersion = 2;
+enum uint buggyFileVersion = 3;
 
 /// Исходники, от которых зависит выращивание потомков загруженного генома.
 /// Хэш по ним ловит изменение кода, даже если кто-то забыл поднять версию.
@@ -191,6 +191,21 @@ private SavedBuggy readBuggyPayload(ref Reader r)
         a.radius = r.f32();
     }
     frame.motorPower = r.f32();
+    const uint jointCount = r.u32();
+    enforce(jointCount <= 64, "слишком много шарниров в каркасе");
+    frame.joints.length = jointCount;
+    foreach (ref j; frame.joints)
+    {
+        j.pivot = r.u32();
+        j.axis = vec3(r.f32(), r.f32(), r.f32());
+        j.minAngle = r.f32();
+        j.maxAngle = r.f32();
+        const uint cn = r.u32();
+        enforce(cn <= frame.nodes.length, "негодное число узлов дочернего тела");
+        j.childNodes.length = cn;
+        foreach (k; 0 .. cn)
+            j.childNodes[k] = r.u32();
+    }
 
     const frameWhy = frameError(frame);
     enforce(frameWhy is null, "каркас: " ~ frameWhy);
@@ -529,6 +544,18 @@ private string frameMismatch(const Frame grown, const Frame saved)
     if (abs(grown.motorPower - saved.motorPower) > frameCompareEps)
         parts ~= format("мощность %.4f вместо %.4f",
             saved.motorPower, grown.motorPower);
+    if (grown.joints.length != saved.joints.length)
+        parts ~= format("шарниров %d вместо %d",
+            saved.joints.length, grown.joints.length);
+    else foreach (i, g; grown.joints)
+    {
+        const auto t = saved.joints[i];
+        if (g.pivot != t.pivot || g.childNodes != t.childNodes
+            || abs(g.minAngle - t.minAngle) > frameCompareEps
+            || abs(g.maxAngle - t.maxAngle) > frameCompareEps
+            || (g.axis - t.axis).length > frameCompareEps)
+            parts ~= format("шарнир %d не совпал", i);
+    }
     return parts.join("; ");
 }
 
@@ -574,6 +601,19 @@ private ubyte[] serializeFrame(const Frame frame)
         putF32(bytes, a.radius);
     }
     putF32(bytes, frame.motorPower);
+    putU32(bytes, cast(uint) frame.joints.length);
+    foreach (j; frame.joints)
+    {
+        putU32(bytes, cast(uint) j.pivot);
+        putF32(bytes, j.axis.x);
+        putF32(bytes, j.axis.y);
+        putF32(bytes, j.axis.z);
+        putF32(bytes, j.minAngle);
+        putF32(bytes, j.maxAngle);
+        putU32(bytes, cast(uint) j.childNodes.length);
+        foreach (n; j.childNodes)
+            putU32(bytes, cast(uint) n);
+    }
     return bytes;
 }
 
@@ -605,6 +645,19 @@ private ubyte[] serializeFrameQuantized(const Frame frame)
         putQuantized(bytes, a.radius);
     }
     putQuantized(bytes, frame.motorPower);
+    putU32(bytes, cast(uint) frame.joints.length);
+    foreach (j; frame.joints)
+    {
+        putU32(bytes, cast(uint) j.pivot);
+        putQuantized(bytes, j.axis.x);
+        putQuantized(bytes, j.axis.y);
+        putQuantized(bytes, j.axis.z);
+        putQuantized(bytes, j.minAngle);
+        putQuantized(bytes, j.maxAngle);
+        putU32(bytes, cast(uint) j.childNodes.length);
+        foreach (n; j.childNodes)
+            putU32(bytes, cast(uint) n);
+    }
     return bytes;
 }
 
@@ -769,10 +822,12 @@ SavedGeneration loadGeneration(string path)
         "раскладка генов не совпадает с текущей");
     enforce(r.u64() == growthFingerprint,
         "код выращивания багги изменился - файл из другой версии программы");
+    import std.stdio : writeln;
     SavedGeneration outGen;
     outGen.generation = cast(size_t) r.u64();
     outGen.simulateSeconds = r.f64();
     const uint count = r.u32();
+    enforce(count <= 1000, "негодное число особей в поколении");
     outGen.individuals.length = count;
     foreach (ref e; outGen.individuals)
     {
@@ -803,7 +858,10 @@ private Chromosome readChromosome(ref Reader r)
     Chromosome c;
     static foreach (i; 0 .. speciesGeneCount)
         c.species.tupleof[i] = r.f32();
-    c.segments = new SegmentGenes[r.u32()];
+    const uint phases = r.u32();
+    import std.stdio : writeln;
+    enforce(phases <= maxSegments, "негодное число фаз в геноме");
+    c.segments = new SegmentGenes[phases];
     foreach (ref seg; c.segments)
         static foreach (i; 0 .. segmentGeneCount)
             seg.tupleof[i] = r.f32();
@@ -814,10 +872,12 @@ private Frame readFrame(ref Reader r)
 {
     Frame f;
     const uint nodeCount = r.u32();
+    enforce(nodeCount <= 10000, "негодное число узлов каркаса");
     f.nodes.length = nodeCount;
     foreach (ref n; f.nodes)
         n.pos = vec3(r.f32(), r.f32(), r.f32());
     const uint beamCount = r.u32();
+    enforce(beamCount <= 10000, "негодное число балок каркаса");
     f.beams.length = beamCount;
     foreach (i; 0 .. beamCount)
     {
@@ -832,6 +892,7 @@ private Frame readFrame(ref Reader r)
             : new EphemeralBeam(a, b);
     }
     const uint anchorCount = r.u32();
+    enforce(anchorCount <= 10000, "негодное число колёс каркаса");
     f.anchors.length = anchorCount;
     foreach (ref a; f.anchors)
     {
@@ -840,6 +901,21 @@ private Frame readFrame(ref Reader r)
         a.radius = r.f32();
     }
     f.motorPower = r.f32();
+    const uint jointCount = r.u32();
+    enforce(jointCount <= 64, "слишком много шарниров в каркасе");
+    f.joints.length = jointCount;
+    foreach (ref j; f.joints)
+    {
+        j.pivot = r.u32();
+        j.axis = vec3(r.f32(), r.f32(), r.f32());
+        j.minAngle = r.f32();
+        j.maxAngle = r.f32();
+        const uint cn = r.u32();
+        enforce(cn <= f.nodes.length, "негодное число узлов дочернего тела");
+        j.childNodes.length = cn;
+        foreach (k; 0 .. cn)
+            j.childNodes[k] = r.u32();
+    }
     return f;
 }
 
