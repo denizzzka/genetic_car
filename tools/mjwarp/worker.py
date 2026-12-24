@@ -45,9 +45,7 @@ STALL_PROGRESS_EPS = 0.3
 BEAM_GROUND_EPS = 0.05
 WHEEL_BELOW = -0.1
 PHYSICS_NOMINAL_SPEED = 4.0
-PHYSICS_SPEED_CAP = 2.0
-PHYSICS_ENERGY_RATE = 12000.0
-PHYSICS_ENERGY_WEIGHT = 1.0
+PHYSICS_SPEED_CAP = 10.0
 ROUTE_MAX_LATERAL = 4.0
 STEER_GAIN = 1.0
 STEER_LIMIT_RAD = 0.25 * 3.14159265
@@ -935,10 +933,8 @@ class Session:
             # или развалился (балка/колесо под землёй) - счёт 0.
             if dist >= 16.0 and out_code not in (4, 5):
                 corridor = 1.0 / (1.0 + max(0.0, float(lat[w]) - 2.0) * 0.1)
-                e_norm = float(self.metrics[8].numpy()[w]) / (PHYSICS_ENERGY_RATE * seconds)
                 score = min(PHYSICS_SPEED_CAP,
-                            (dist / (PHYSICS_NOMINAL_SPEED * seconds)) * corridor
-                            / (1.0 + PHYSICS_ENERGY_WEIGHT * e_norm))
+                            (dist / (PHYSICS_NOMINAL_SPEED * seconds)) * corridor)
             scores.append(score)
             out += struct.pack("<fddIIII", score, dist, rt,
                                worlds[w]["nwheels"], worlds[w]["nbeams"],

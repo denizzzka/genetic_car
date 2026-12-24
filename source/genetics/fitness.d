@@ -299,7 +299,7 @@ private RunOutcome frameCabinContact(const Frame f)
 
 enum double physicsSimSeconds = 120.0; ///< окно заезда, 2 минуты
 enum float physicsNominalSpeed = 4.0f;    ///< м/с фитнеса — дистанция-норма
-enum float physicsSpeedCap = 2.0f;        ///< потолок счёта
+enum float physicsSpeedCap = 10.0f;       ///< потолок счёта
 enum double physicsEnergyRate = 12000.0; ///< Дж/с нормы затрат  ///< Дж/с нормы затрат
 enum double physicsEnergyWeight = 1.0;   ///< вес штрафа за энергию
 
@@ -520,16 +520,14 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     return r;
 }
 
-/// Счёт заезда: пройденная дуга, ослабленная затратами энергии моторов
-/// и мягким штрафом за съезд с коридора. Времени доезда отдельно нет:
-/// лишняя скорость наказывается через работу моторов и буксование.
+/// Счёт заезда: пройденная дуга за окно с мягким штрафом за съезд
+/// с коридора. Энергия и скорость не влияют на отбор: побеждает
+/// самая длинная дистанция.
 float finishScore(double farthest, double seconds, double energy,
     float lateral)
 {
     const double ratio = farthest / (physicsNominalSpeed * seconds);
-    const double eNorm = energy / (physicsEnergyRate * seconds);
-    return clamp(cast(float)(ratio * corridorFactor(lateral)
-            / (1.0 + physicsEnergyWeight * eNorm)),
+    return clamp(cast(float)(ratio * corridorFactor(lateral)),
         0.0f, physicsSpeedCap);
 }
 
@@ -547,14 +545,16 @@ unittest
 
 unittest
 {
-    // finishScore: дистанция важна, энергозатраты гасят бессмысленный
-    // разгон, вне коридора счёт падает.
+    // finishScore: счёт монотонно растёт с дистанцией, энергия не влияет,
+    // вне коридора счёт падает.
     const float eps = 1e-5f;
     assert(abs(finishScore(12.0, 3.0, 0.0, 0.0f) - 1.0f) < eps);
     assert(abs(finishScore(6.0, 3.0, 0.0, 0.0f) - 0.5f) < eps);
-    assert(abs(finishScore(24.0, 3.0, 12000.0, 0.0f) - 1.5) < eps);
-    assert(finishScore(12.0, 3.0, 6000.0, 0.0f)
-        < finishScore(12.0, 3.0, 0.0, 0.0f));
+    assert(abs(finishScore(24.0, 3.0, 12000.0, 0.0f) - 2.0f) < eps);
+    assert(abs(finishScore(18.0, 3.0, 60000.0, 0.0f)
+        - finishScore(18.0, 3.0, 0.0, 0.0f)) < eps);
+    assert(finishScore(12.0, 3.0, 0.0, 0.0f)
+        > finishScore(9.0, 3.0, 0.0, 0.0f));
     assert(abs(finishScore(0.0, 3.0, 0.0, 0.0f) - 0.0f) < eps);
     assert(finishScore(12.0, 3.0, 0.0, 100.0f) < 0.01f);
 }
