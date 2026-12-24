@@ -564,4 +564,15 @@ unittest
         ct += 20.0;
     }
     assert(used == retryBudget, "откат ниже 15 м не должен обрывать эпизод");
+
+    // Газ: базовый 0.7, на окне отката полный 1.0, после окна сброс на 0.7.
+    RetryState gas;
+    foreach (i; 0 .. 21)
+        gas.observe(1.0 * i, 2.0 * i, 2.0);
+    assert(gas.throttle(20.0) == baseThrottle);
+    gas.beginFailure(RunOutcome.stalled, 20.0, 40.0);
+    assert(gas.select(history, snap, from, to, 20.0));
+    assert(gas.action == RetryAction.gas);
+    assert(gas.throttle(from) == gasThrottle);
+    assert(gas.throttle(to + 1.0) == baseThrottle);
 }

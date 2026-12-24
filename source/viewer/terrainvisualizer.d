@@ -118,11 +118,10 @@ final class TerrainVisualizer
             foreach (ty; ty0 .. ty1 + 1)
             {
                 ensureTile(tx, ty);
-                // Тайлы вокруг центрального затемняем, центральный остаётся
-                // ярким — видно, по какому тайлу едет багги.
-                const long key = tileKey(tx, ty);
-                tiles_[key].entity.material =
-                    (tx == cx && ty == cy) ? matTile_ : matTileDim_;
+                // Подсветка центрального тайла (отладочная):
+                // const long key = tileKey(tx, ty);
+                // tiles_[key].entity.material =
+                //     (tx == cx && ty == cy) ? matTile_ : matTileDim_;
             }
     }
 
