@@ -301,10 +301,6 @@ enum double physicsSimSeconds = 120.0; ///< окно заезда, 2 минут�
 enum float physicsNominalSpeed = 4.0f;    ///< м/с фитнеса — дистанция-норма
 enum float physicsSpeedCap = 10.0f;       ///< потолок счёта
 enum double physicsTimeTiebreak = 0.05;   ///< бонус за более ранний доезд
-/// Сход стоит чуть больше любого бонуса за скорость: при равной дистанции
-/// выжившая машина всегда выигрывает, а дистанция остаётся главным критерием.
-enum double physicsCrashMargin = 0.03;
-enum double physicsCrashPenalty = physicsTimeTiebreak + physicsCrashMargin;
 enum double physicsEnergyRate = 12000.0; ///< Дж/с нормы затрат  ///< Дж/с нормы затрат
 enum double physicsEnergyWeight = 1.0;   ///< вес штрафа за энергию
 
@@ -517,8 +513,9 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     // Зачёт — дожившим и остановившимся (переворот, застревание, кабина
     // коснулась земли) по пройденной дистанции; развалившийся каркас — 0.
     if (!structuralFailure(r.why))
-        r.score = finishScore(farthest, seconds, reachTime, lateral, energy,
-            r.why == RunOutcome.none);
+        // Сход с трассы - дисквалификация без всяких процентов.
+        if (r.why != RunOutcome.offCourse)
+            r.score = finishScore(farthest, seconds, reachTime, lateral, energy);
     if (r.why != RunOutcome.none)
         return r;
 
@@ -527,17 +524,15 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
 }
 
 /// Счёт заезда: дистанция главная; при равной дистанции выигрывает более
-/// быстрый доезд (бонус не более physicsTimeTiebreak). Сход до конца окна
-/// стоит physicsCrashPenalty - больше любого бонуса за скорость, поэтому
-/// невыжившая машина при равной дистанции всегда проигрывает выжившей.
+/// быстрый доезд (бонус не более physicsTimeTiebreak). Сход с трассы
+/// дисквалифицируется отдельно, без процентов.
 float finishScore(double farthest, double seconds, double reachTime,
-    float lateral, double energy, bool survived)
+    float lateral, double energy)
 {
     const double ratio = farthest / (physicsNominalSpeed * seconds);
     const double early = 1.0 - clamp(reachTime / seconds, 0.0, 1.0);
-    const double crash = survived ? 1.0 : (1.0 - physicsCrashPenalty);
     return clamp(cast(float)(ratio * corridorFactor(lateral)
-            * (1.0 + physicsTimeTiebreak * early) * crash),
+            * (1.0 + physicsTimeTiebreak * early)),
         0.0f, physicsSpeedCap);
 }
 
@@ -556,20 +551,18 @@ unittest
 unittest
 {
     // finishScore: дистанция главная, равная дистанция решается скоростью,
-    // сход наказывается сильнее бонуса за скорость, энергия не влияет.
+    // энергия не влияет.
     const float eps = 1e-5f;
-    assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f, 0.0, true) - 1.0f) < eps);
-    assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f, 0.0, true) - 0.5f) < eps);
-    assert(finishScore(12.0, 3.0, 2.0, 0.0f, 0.0, true)
-        > finishScore(12.0, 3.0, 3.0, 0.0f, 0.0, true));
-    assert(finishScore(13.0, 3.0, 3.0, 0.0f, 0.0, true)
-        > finishScore(12.0, 3.0, 0.0, 0.0f, 0.0, true));
-    assert(finishScore(12.0, 3.0, 0.0, 0.0f, 0.0, true)
-        > finishScore(12.0, 3.0, 0.0, 0.0f, 0.0, false));
-    assert(abs(finishScore(18.0, 3.0, 2.0, 0.0f, 60000.0, true)
-        - finishScore(18.0, 3.0, 2.0, 0.0f, 0.0, true)) < eps);
-    assert(finishScore(12.0, 3.0, 3.0, 100.0f, 0.0, true) < 0.01f);
-    assert(abs(finishScore(0.0, 3.0, 3.0, 0.0f, 0.0, true) - 0.0f) < eps);
+    assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f, 0.0) - 1.0f) < eps);
+    assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f, 0.0) - 0.5f) < eps);
+    assert(finishScore(12.0, 3.0, 2.0, 0.0f, 0.0)
+        > finishScore(12.0, 3.0, 3.0, 0.0f, 0.0));
+    assert(finishScore(13.0, 3.0, 3.0, 0.0f, 0.0)
+        > finishScore(12.0, 3.0, 0.0, 0.0f, 0.0));
+    assert(abs(finishScore(18.0, 3.0, 2.0, 0.0f, 60000.0)
+        - finishScore(18.0, 3.0, 2.0, 0.0f, 0.0)) < eps);
+    assert(finishScore(12.0, 3.0, 3.0, 100.0f, 0.0) < 0.01f);
+    assert(abs(finishScore(0.0, 3.0, 3.0, 0.0f, 0.0) - 0.0f) < eps);
 }
 
 /// Доля узлов, у которых есть зеркальный партнёр через плоскость X=0.
