@@ -625,6 +625,13 @@ final class BuggyPhysics
 
     private void applyHeldTorques()
     {
+        if (master !is null)
+        {
+            const Vector3f v = master.velocity;
+            const float speed = v.length;
+            if (speed > 1e-5f)
+                master.addForce(-cast(float) airDrag * speed * v);
+        }
         foreach (i, w; wheelBodies)
             if (w !is null)
             {

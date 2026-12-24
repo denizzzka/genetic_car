@@ -30,6 +30,7 @@ FUSED = os.environ.get("MJWARP_FUSED", "1") == "1"
 # Константы из source/physics_world/physics.d и car.d.
 GRAVITY = 9.80665
 BODY_DAMPING = 0.5
+AIR_DRAG = 4.0
 TIRE_ROLL_DAMPING = 0.2
 STEER_DAMPING = 10.0
 BASE_THROTTLE = 0.7
@@ -417,6 +418,12 @@ def build_kernel():
             qfrc_applied[w, dof] = 0.0
         for bid in range(15):
             xfrc_applied[w, bid] = wp.spatial_vector(wp.vec3(0.0), wp.vec3(0.0))
+        vcom = wp.vec3(qvel[w, 0], qvel[w, 1], qvel[w, 2])
+        speed = wp.sqrt(wp.dot(vcom, vcom))
+        if speed > 1e-5:
+            qfrc_applied[w, 0] -= AIR_DRAG * speed * vcom.x
+            qfrc_applied[w, 1] -= AIR_DRAG * speed * vcom.y
+            qfrc_applied[w, 2] -= AIR_DRAG * speed * vcom.z
         if m_done[w] != 0:
             # После схода машина моргает на месте: контакт с рельефом всё ещё
             # держит её, иначе она провалилась бы сквозь землю до отката.

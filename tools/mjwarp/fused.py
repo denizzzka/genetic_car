@@ -36,6 +36,7 @@ STALL_PROGRESS_EPS = worker.STALL_PROGRESS_EPS
 BEAM_GROUND_EPS = worker.BEAM_GROUND_EPS
 WHEEL_BELOW = worker.WHEEL_BELOW
 BODY_DAMPING = worker.BODY_DAMPING
+AIR_DRAG = worker.AIR_DRAG
 TIRE_ROLL_DAMPING = worker.TIRE_ROLL_DAMPING
 STEER_DAMPING = worker.STEER_DAMPING
 BASE_THROTTLE = worker.BASE_THROTTLE
@@ -467,7 +468,9 @@ def fused_step(
                           -mp * r_piv.x * r_piv.y, mp * (dp2 - r_piv.y * r_piv.y), -mp * r_piv.y * r_piv.z,
                           -mp * r_piv.x * r_piv.z, -mp * r_piv.y * r_piv.z, mp * (dp2 - r_piv.z * r_piv.z))
 
-        F_tot = wp.vec3(0.0, 0.0, -GRAVITY * mtot) - BODY_DAMPING * vcom
+        air_speed = wp.sqrt(wp.dot(vcom, vcom))
+        F_tot = wp.vec3(0.0, 0.0, -GRAVITY * mtot) - BODY_DAMPING * vcom \
+            - AIR_DRAG * air_speed * vcom
         tau_com = wp.vec3(0.0) - BODY_DAMPING * omega
         tau_steer = float(0.0)
         I_steer = steer_inertia[w]
