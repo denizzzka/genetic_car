@@ -165,8 +165,19 @@ private void runHeadless(const HeadlessOptions opt)
         import std.algorithm : sort, min, max;
         auto ranked = cur.dup;
         ranked.sort!((a, b) => a.fitness > b.fitness);
-        writefln("ELITES gen=%d eliteCount=%d best=%.4f mean=%.4f",
-            opt.generations, eliteCount(cur), bestFitness(cur), meanFitness(cur));
+        const auto spread = fitnessSpread(cur);
+        size_t unique;
+        foreach (i, e; cur)
+        {
+            bool seen;
+            foreach (j; 0 .. i)
+                if (alleles(cur[j].chromosome) == alleles(e.chromosome))
+                    seen = true;
+            if (!seen) ++unique;
+        }
+        writefln("ELITES gen=%d eliteCount=%d best=%.4f mean=%.4f sd=%.4f cv=%.3f unique=%d",
+            opt.generations, eliteCount(cur), bestFitness(cur), meanFitness(cur),
+            spread.sd, spread.cv, unique);
         foreach (i; 0 .. min(10, ranked.length))
         {
             auto e = ranked[i];
