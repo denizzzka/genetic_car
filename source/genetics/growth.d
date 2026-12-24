@@ -661,7 +661,7 @@ private void attachFounderBogie(ref Frame f)
     const float outerX = abs(f.nodes[rightRear].pos.x);
     const float rearZ = f.nodes[rightRear].pos.z;
     const float wheelR = f.anchors[0].radius;
-    const float secondY = rearY + 0.65f;
+    const float secondY = rearY + 0.85f;
 
     // Опорный узел рамы, ближайший к тележке по курсу.
     size_t spine = 0;

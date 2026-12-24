@@ -343,6 +343,8 @@ final class BuggyPhysics
     /// расширяем: рычаг живёт в том же мире, что и мастер.
     private PhysBody steer;
     private PhysSteerJoint steerJoint_;
+    private PhysBody bogie;
+    private size_t[] bogieBeams_;
 
     /// Балки рулевой сборки: стойка вперёд от передней центральной ноды и, если
     /// на её конце поперечина, её половины. Все они едут на одном шарнире.
@@ -1080,8 +1082,7 @@ final class BuggyPhysics
             const vec3 d = c - a;
             if (d.length < 1e-5f)
                 continue;
-            PhysBody owner = (steer !is null && steerBeams_.canFind(i))
-                ? steer : master;
+            PhysBody owner = beamOwner(i);
             Quaternionf mt = owner.worldRotation;
             BeamTarget t;
             t.mid = owner.worldPosition + mt.rotate(beamLocal[i]);
@@ -1333,6 +1334,17 @@ version (unittest)
         return p + placementOffset_;
     }
 
+    PhysBody bogieBody() @property { return bogie; }
+
+    private PhysBody beamOwner(size_t i)
+    {
+        if (bogie !is null && bogieBeams_.canFind(i))
+            return bogie;
+        if (steer !is null && steerBeams_.canFind(i))
+            return steer;
+        return master;
+    }
+
     private void buildFrame()
     {
         const Frame frame = buggy_.frame;
@@ -1582,14 +1594,39 @@ version (unittest)
                 steerLimitRad);
         }
 
-        // Локальные преобразования балок: в мастере — для рамы, в рычаге — для
-        // рулевой сборки.
+        // ВРЕМЕННО: тестовая задняя тележка на одном ограниченном шарнире.
+        if (frame.joints.length > 0)
+        {
+            const auto j = frame.joints[0];
+            const vec3 pivot = frame.nodes[j.pivot].pos;
+            bogie = world.createBody(BodyRole.bogie, BodyMotion.dynamicBody,
+                world.boxShape(Vector3f(0.05f, 0.05f, 0.05f)), 0.5f);
+            bogie.collidable = false;
+            bogie.gravity = gravityAccel;
+            bogie.linearDamping = bodyDamping;
+            bogie.angularDamping = Vector3f(bodyDamping, bodyDamping, bodyDamping);
+            bogie.inertia = Vector3f(0.2f, 0.2f, 0.2f);
+            bogie.worldTransform(pivot, Quaternionf.identity);
+            bogie.syncPose();
+            foreach (i, b; frame.beams)
+            {
+                auto beam = cast(Beam) b;
+                if (beam is null)
+                    continue;
+                if (j.childNodes.canFind(b.a) && j.childNodes.canFind(b.b))
+                    bogieBeams_ ~= i;
+            }
+            world.newRevoluteJoint(master, bogie, pivot, j.axis,
+                j.minAngle, j.maxAngle);
+        }
+
+        // Локальные преобразования балок: владелец - рама, рычаг или тележка.
+
         foreach (i, b; frame.beams)
         {
             if (beamBodies[i] is null)
                 continue;
-            PhysBody owner = (steer !is null && steerBeams_.canFind(i))
-                ? steer : master;
+            PhysBody owner = beamOwner(i);
             beamLocal[i] = owner.worldRotation.conj.rotate(
                 beamBodies[i].worldPosition - owner.worldPosition);
             beamLocalQuat[i] = owner.worldRotation.conj
@@ -1614,8 +1651,7 @@ version (unittest)
                 continue;
             // Раму несёт мастер, рулевую сборку — рычаг: её балки записаны
             // относительно рычага, иначе поперечина вилки уехала бы с ним.
-            PhysBody owner = (steer !is null && steerBeams_.canFind(i))
-                ? steer : master;
+            PhysBody owner = beamOwner(i);
             Quaternionf oTrue = owner is master
                 ? mTrue : owner.worldRotation;
             const vec3 r = oTrue.rotate(beamLocal[i]);

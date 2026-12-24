@@ -30,6 +30,8 @@ enum BodyRole
     master,
     /// Динамическое колесо на своей оси.
     wheel,
+    /// Дочернее тело на ограниченном шарнире (задняя тележка).
+    bogie,
     /// Балка каркаса: контакт виден, но никогда не толкает тело.
     beam,
     /// Статическое препятствие в мире (граница зоны): ловит машину, но к
@@ -268,6 +270,10 @@ interface PhysWorld
     PhysSteerJoint newSteerJoint(PhysBody steer, PhysBody master,
         const vec3 pivotSteer, const vec3 pivotMaster, const vec3 armUp,
         float limit);
+
+    /// Ограниченный вращательный шарнир между двумя телами (одна плоскость).
+    void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
+        const vec3 axisCar, float minAngle, float maxAngle);
 
     void setInteraction(in Interaction rule);
 

@@ -125,6 +125,9 @@ final class MjWarpWorld : PhysWorld
     private Quaternionf frameRelRot_;
     private Vector3f steerRelPos_;
     private Quaternionf steerRelRot_;
+    private Vector3f bogieRelPos_;
+    private Quaternionf bogieRelRot_;
+    private bool bogieCaptured_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
     void configureLive(const Frame frame, const TerrainConfig cfg)
@@ -136,6 +139,7 @@ final class MjWarpWorld : PhysWorld
         throttle_ = 1.0f;
         gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
+        bogieCaptured_ = false;
     }
 
     /// Вердикт GPU-ядра за последний шаг, без догадок на стороне D.
@@ -209,6 +213,21 @@ final class MjWarpWorld : PhysWorld
             }
         }
 
+        if (!bogieCaptured_)
+        {
+            MjWarpBody bb;
+            foreach (b; bodies_)
+                if (b.role == BodyRole.bogie) { bb = b; break; }
+            if (bb !is null)
+            {
+                Quaternionf gpuBogie = s.bogieRot;
+                bogieRelPos_ = gpuBogie.conj.rotate(
+                    bb.pos_ - Vector3f(s.bogiePos.x, s.bogiePos.y, s.bogiePos.z));
+                bogieRelRot_ = gpuBogie.conj * bb.rot_;
+                bogieCaptured_ = true;
+            }
+        }
+
         Vector3f framePos;
         Quaternionf frameRot;
         size_t masterIdx = 0;
@@ -234,6 +253,13 @@ final class MjWarpWorld : PhysWorld
                     b.rot_ = gpuSteer * steerRelRot_;
                 }
                 masterIdx++;
+            }
+            else if (b.role == BodyRole.bogie && bogieCaptured_)
+            {
+                Quaternionf gb = s.bogieRot;
+                b.pos_ = Vector3f(s.bogiePos.x, s.bogiePos.y, s.bogiePos.z)
+                    + gb.rotate(bogieRelPos_);
+                b.rot_ = gb * bogieRelRot_;
             }
             else if (b.role == BodyRole.wheel && b.tag < mjMaxWheels
                 && s.wheels[b.tag].active)
@@ -344,6 +370,11 @@ final class MjWarpWorld : PhysWorld
         return new MjWarpJoint(master, steer);
     }
 
+    override void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
+        const vec3 axisCar, float minAngle, float maxAngle)
+    {
+    }
+
     void setInteraction(in Interaction rule) {}
     const(ContactPair)[] contacts() const { return emptyContacts_; }
     bool supportsSnapshot() @property { return initialized_; }
@@ -372,6 +403,7 @@ final class MjWarpWorld : PhysWorld
         throttle_ = 1.0f;
         gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
+        bogieCaptured_ = false;
     }
 
     void dispose()

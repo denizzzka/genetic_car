@@ -10,6 +10,8 @@
  */
 module physics_world.engine_jolt;
 
+import std.math : abs;
+
 import std.algorithm : max, min;
 import std.exception : enforce;
 import std.math : PI;
@@ -176,7 +178,8 @@ private JPH_ObjectLayer layerOf(const BodyRole role)
         case BodyRole.ground:
         case BodyRole.obstacle: return JPH_ObjectLayer.nonMoving;
         case BodyRole.master:
-        case BodyRole.wheel: return JPH_ObjectLayer.moving;
+        case BodyRole.wheel:
+        case BodyRole.bogie: return JPH_ObjectLayer.moving;
         case BodyRole.beam: return JPH_ObjectLayer.sensor;
     }
 }
@@ -301,6 +304,61 @@ private extern(C) void joltOnContactAdded(void* userData, const(JPH_Body)* body1
  * говорит, внутрь держит форму Jolt, которую надо отпустить через
  * `JPH_Shape_Destroy`.
  * ------------------------------------------------------------------ */
+
+/// Ограниченный вращательный шарнир (одна плоскость, пределы угла).
+private final class RevoluteJoint : PhysJoint, JoltJoint
+{
+    private PhysBody physA_, physB_;
+    private JPH_HingeConstraint* constraint_;
+
+    this(PhysBody a, PhysBody b, const vec3 pivotCar, const vec3 axisCar,
+        float minAngle, float maxAngle)
+    {
+        auto ja = cast(JoltPhysBody) a;
+        auto jb = cast(JoltPhysBody) b;
+        physA_ = a;
+        physB_ = b;
+        const vec3 axis = axisCar / axisCar.length;
+        vec3 normal = abs(axis.z) < 0.9f ? Vector3f(0.0f, 0.0f, 1.0f)
+            : Vector3f(0.0f, -1.0f, 0.0f);
+        const vec3 proj = normal - axis * dot(normal, axis);
+        normal = proj / proj.length;
+
+        JPH_HingeConstraintSettings st;
+        JPH_HingeConstraintSettings_Init(&st);
+        st.base.enabled = true;
+        st.space = JPH_ConstraintSpace.WorldSpace;
+        st.point1 = ja.world_.toEnginePos(pivotCar);
+        st.point2 = st.point1;
+        st.hingeAxis1 = ja.world_.toEngineDir(axis);
+        st.hingeAxis2 = st.hingeAxis1;
+        st.normalAxis1 = ja.world_.toEngineDir(normal);
+        st.normalAxis2 = st.normalAxis1;
+        st.limitsMin = minAngle;
+        st.limitsMax = maxAngle;
+        st.maxFrictionTorque = 0.0f;
+        st.motorSettings.springSettings.mode = JPH_SpringMode.FrequencyAndDamping;
+        st.motorSettings.springSettings.frequencyOrStiffness = 0.0f;
+        st.motorSettings.springSettings.damping = 0.0f;
+        st.motorSettings.minTorqueLimit = 0.0f;
+        st.motorSettings.maxTorqueLimit = 0.0f;
+        constraint_ = JPH_HingeConstraint_Create(&st, ja.body_, jb.body_);
+        enforce(constraint_ !is null, "Jolt отверг шарнир тележки");
+        ja.world_.addConstraint(cast(JPH_Constraint*) constraint_);
+    }
+
+    PhysBody bodyA() @property { return physA_; }
+    PhysBody bodyB() @property { return physB_; }
+
+    void dispose()
+    {
+        if (constraint_ is null)
+            return;
+        (cast(JoltPhysBody) physA_).world_.destroyConstraint(
+            cast(JPH_Constraint*) constraint_);
+        constraint_ = null;
+    }
+}
 
 private final class Shape : PhysShape
 {
@@ -1213,6 +1271,13 @@ override void step(double dt)
             limit);
         joints_ ~= j;
         return j;
+    }
+
+    override void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
+        const vec3 axisCar, float minAngle, float maxAngle)
+    {
+        joints_ ~= New!RevoluteJoint(a, b, pivotCar, axisCar,
+            minAngle, maxAngle);
     }
 
     override void setInteraction(in Interaction rule)
