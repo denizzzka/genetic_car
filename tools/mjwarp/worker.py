@@ -933,9 +933,8 @@ class Session:
             rt = float(reach[w])
             score = 0.0
             out_code = int(outcome[w])
-            # Ворота зачёта как в CPU-фитнесе: не проехал 2 тайла (16 м)
-            # или развалился (балка/колесо под землёй) - счёт 0.
-            if dist >= 16.0 and out_code not in (4, 5):
+            # Ворота зачёта как в CPU-фитнесе: не проехал 2 тайла (16 м) - счёт 0.
+            if dist >= 16.0:
                 corridor = 1.0 / (1.0 + max(0.0, float(lat[w]) - 2.0) * 0.1)
                 early = 1.0 - min(rt / seconds, 1.0)
                 score = min(PHYSICS_SPEED_CAP,

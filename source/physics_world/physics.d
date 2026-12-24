@@ -308,32 +308,6 @@ enum RunOutcome : string
     offCourse = "машина ушла с траектории",
 }
 
-/// Разрушение каркаса: балки/колёса оборвались, ударились или ушли в землю.
-/// Такие заезды засчёту не подлежат — машина развалилась, а не остановилась.
-bool structuralFailure(RunOutcome o)
-{
-    final switch (o)
-    {
-        case RunOutcome.stalled:
-        case RunOutcome.rolledOver:
-        case RunOutcome.offCourse:
-        case RunOutcome.singleWheel:
-        case RunOutcome.noDrive:
-        case RunOutcome.cabinPierce:
-        case RunOutcome.cabinWheel:
-        case RunOutcome.cabinGround:
-        case RunOutcome.none:
-            return false;
-        case RunOutcome.noWheels:
-        case RunOutcome.frameBroke:
-        case RunOutcome.wheelUnderground:
-        case RunOutcome.beamGround:
-        case RunOutcome.beamWheel:
-        case RunOutcome.wheelWheel:
-            return true;
-    }
-}
-
 unittest
 {
     // Раскладка на старт учитывает генетический радиус каждого колеса: низ

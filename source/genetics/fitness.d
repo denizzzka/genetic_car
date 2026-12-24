@@ -510,10 +510,9 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         r.score = 0.0f;
         return r;
     }
-    // Зачёт — дожившим и остановившимся (переворот, застревание, кабина
-    // коснулась земли) по пройденной дистанции; развалившийся каркас — 0.
-    if (!structuralFailure(r.why))
-        r.score = finishScore(farthest, seconds, reachTime, lateral, energy);
+    // Зачёт по farthest: упёрся балкой, перевернулся или застрял - это и есть
+    // предел заезда, дистанция до него засчитывается полностью.
+    r.score = finishScore(farthest, seconds, reachTime, lateral, energy);
     if (r.why != RunOutcome.none)
         return r;
 
@@ -531,18 +530,6 @@ float finishScore(double farthest, double seconds, double reachTime,
     return clamp(cast(float)(ratio * corridorFactor(lateral)
             * (1.0 + physicsTimeTiebreak * early)),
         0.0f, physicsSpeedCap);
-}
-
-unittest
-{
-    // Интактные остановки засчитываются, развал каркаса — нет.
-    assert(structuralFailure(RunOutcome.rolledOver) == false);
-    assert(structuralFailure(RunOutcome.stalled) == false);
-    assert(structuralFailure(RunOutcome.cabinGround) == false);
-    assert(structuralFailure(RunOutcome.none) == false);
-    assert(structuralFailure(RunOutcome.wheelWheel));
-    assert(structuralFailure(RunOutcome.noWheels));
-    assert(structuralFailure(RunOutcome.beamGround));
 }
 
 unittest
