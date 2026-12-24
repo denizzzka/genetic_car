@@ -20,6 +20,8 @@ import warp as wp
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
 MAX_WHEELS = 6
+NQ_STATE = 27
+NV_STATE = 26
 DT = 1.0 / 120.0
 POOL_WORLDS = int(os.environ.get("MJWARP_WORLDS", "100"))
 
@@ -132,12 +134,27 @@ def load_batch(path):
         beams = [vec3() + vec3() + (f32(), f32()) for _ in range(max_beams)]
         wheels = [vec3() + vec3() + (f32(), f32(), f32(), f32(), f32())
                   + (u32(), u32()) for _ in range(max_wheels)]
+        joints = []
+        for _ in range(u32()):
+            pivot = u32()
+            pivot_pos = vec3()
+            axis = vec3()
+            min_angle = f32()
+            max_angle = f32()
+            child = [u32() for _ in range(u32())]
+            joints.append(dict(pivot=pivot, pivot_pos=pivot_pos, axis=axis,
+                               min_angle=min_angle, max_angle=max_angle,
+                               child=child))
+        nodes = [vec3() for _ in range(u32())]
+        beam_nodes = [(u32(), u32()) for _ in range(u32())]
+        wheel_nodes = [u32() for _ in range(u32())]
         worlds.append(dict(
             place=place, com=com, mass=mass, inertia=inertia,
             motor_power=motor_power, can_drive=can_drive, steered=steered,
             steer_pivot=steer_pivot,
             nbeams=nbeams, nwheels=nwheels, minp=minp, maxp=maxp,
-            beams=beams, wheels=wheels,
+            beams=beams, wheels=wheels, joints=joints,
+            nodes=nodes, beam_nodes=beam_nodes, wheel_nodes=wheel_nodes,
         ))
 
     hfield = np.array(struct.unpack_from("<" + "f" * (nrow * ncol), b, off),
@@ -229,52 +246,105 @@ class Session:
             for a in self.metrics[2:]:
                 a.zero_()
 
+        self.use_mj = (os.environ.get("MJWARP_FORCE_FUSED", "0") != "1") and any(len(w["joints"]) > 0 for w in worlds)
         t0 = time.perf_counter()
-        self.fused = fused.make_state(nworld, worlds, self.route.numpy(),
-                                      grid, grid_cell, grid_ox, grid_oy,
-                                      seconds, self.throttle_arr, self.metrics)
+        if self.use_mj:
+            import mujoco_warp as mjw
+            import mj_backend
+            self.mjw = mjw
+            self.mj = mj_backend
+            self.mjm, self.m, self.d = mj_backend.build_model(
+                nrow, ncol, extent, nworld)
+            self.kernel = mj_backend.build_kernel()
+            self.params = mj_backend.fill_model(
+                self.mjm, self.m, self.d, nworld, worlds, hfield,
+                nrow, ncol, extent)
+
+            def control_cb(model, data):
+                wp.launch(self.kernel, dim=(nworld,), inputs=[
+                    data.qpos, data.qvel, data.qfrc_applied, data.xfrc_applied,
+                    data.xpos, data.xipos, data.xquat, data.cvel,
+                    self.grid, self.grid_meta, self.route,
+                    *[self.params[k] for k in (
+                        "p_axial", "p_radius", "p_drive_sign", "p_motor",
+                        "p_active", "p_power", "p_can_drive", "p_steered",
+                        "p_beam_c", "p_beam_dir", "p_beam_half", "p_beam_rad",
+                        "p_beam_body", "p_wheel_group", "p_axle")],
+                    *self.metrics,
+                    self.nroute, seconds, DT, self.throttle_arr,
+                ])
+            self.m.callback.control = control_cb
+        else:
+            self.fused = fused.make_state(nworld, worlds, self.route.numpy(),
+                                          grid, grid_cell, grid_ox, grid_oy,
+                                          seconds, self.throttle_arr, self.metrics)
         with wp.ScopedCapture() as cap:
             for _ in range(self.nsteps):
-                wp.launch(fused.fused_step, dim=(nworld,),
-                          inputs=fused.fused_inputs(
-                              self.fused, self.grid, self.grid_meta,
-                              self.metrics, DT))
-                wp.launch(statebuf.save_state_kernel, dim=(nworld,),
-                          inputs=self.save_inputs())
+                self.step_once()
         self.graph = cap.graph
         with wp.ScopedCapture() as cap1:
-            wp.launch(fused.fused_step, dim=(nworld,),
-                      inputs=fused.fused_inputs(
-                          self.fused, self.grid, self.grid_meta,
-                          self.metrics, DT))
-            wp.launch(statebuf.save_state_kernel, dim=(nworld,),
-                      inputs=self.save_inputs())
+            self.step_once()
         self.live_graph = cap1.graph
         with wp.ScopedCapture() as capc:
             for _ in range(statebuf.SAVE_EVERY):
-                wp.launch(fused.fused_step, dim=(nworld,),
-                          inputs=fused.fused_inputs(
-                              self.fused, self.grid, self.grid_meta,
-                              self.metrics, DT))
-                wp.launch(statebuf.save_state_kernel, dim=(nworld,),
-                          inputs=self.save_inputs())
+                self.step_once()
         self.chunk_graph = capc.graph
         self.capture_s = time.perf_counter() - t0
         self.reset_metrics = reset_metrics
 
-    def save_inputs(self):
-        return [self.state_buf, self.fused["qpos"], self.fused["qvel"],
-                self.dtime, *self.metrics]
+    def step_once(self):
+        if self.use_mj:
+            self.mjw.step(self.m, self.d)
+        else:
+            wp.launch(fused.fused_step, dim=(self.nworld,),
+                      inputs=fused.fused_inputs(
+                          self.fused, self.grid, self.grid_meta,
+                          self.metrics, DT))
+        wp.launch(statebuf.save_state_kernel, dim=(self.nworld,),
+                  inputs=self.save_inputs())
 
-    def update_fused(self, worlds, grid, grid_cell, grid_ox, grid_oy, seconds):
-        st = fused.make_state(self.nworld, worlds, self.route.numpy(),
-                              grid, grid_cell, grid_ox, grid_oy,
-                              seconds, self.throttle_arr, self.metrics)
-        for k, arr in st.items():
-            if hasattr(arr, "assign"):
-                self.fused[k].assign(arr)
-            else:
-                self.fused[k] = arr
+    def pose_state(self):
+        if self.use_mj:
+            self.mjw.forward(self.m, self.d)
+        else:
+            wp.launch(fused.fused_pose_kernel, dim=(self.nworld,),
+                      inputs=fused.pose_inputs(self.fused))
+
+    def state_arrays(self):
+        if self.use_mj:
+            return self.d.qpos, self.d.qvel
+        return self.fused["qpos"], self.fused["qvel"]
+
+    def save_inputs(self):
+        qpos, qvel = self.state_arrays()
+        return [self.state_buf, qpos, qvel,
+                self.d.time if self.use_mj else self.dtime, *self.metrics]
+
+    def update_state(self, worlds, grid, grid_cell, grid_ox, grid_oy, seconds,
+                     hfield, nrow, ncol, extent):
+        if self.use_mj:
+            self.mj.fill_model(self.mjm, self.m, self.d, self.nworld, worlds,
+                               hfield, nrow, ncol, extent, params=self.params)
+        else:
+            st = fused.make_state(self.nworld, worlds, self.route.numpy(),
+                                  grid, grid_cell, grid_ox, grid_oy,
+                                  seconds, self.throttle_arr, self.metrics)
+            for k, arr in st.items():
+                if hasattr(arr, "assign"):
+                    self.fused[k].assign(arr)
+                else:
+                    self.fused[k] = arr
+        sig = (grid.shape, float(grid_ox), float(grid_oy),
+               float(grid_cell), float(grid[0, 0]), float(grid[-1, -1]))
+        if sig != self.grid_sig:
+            self.grid.assign(grid.reshape(-1))
+            self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                                   float(grid.shape[0])])
+            self.grid_sig = sig
+        self.dtime.zero_()
+        if self.use_mj:
+            self.d.time.zero_()
+        self.reset_metrics()
 
     def run(self, in_path, out_path):
         self.index.clear()
@@ -338,20 +408,12 @@ class Session:
             pad = dict(worlds[-1])
             pad["can_drive"] = 0
             worlds = worlds + [pad] * (self.nworld - n_req)
-        self.update_fused(worlds, grid, grid_cell, grid_ox, grid_oy, seconds)
-        sig = (grid.shape, float(grid_ox), float(grid_oy),
-               float(grid_cell), float(grid[0, 0]), float(grid[-1, -1]))
-        if sig != self.grid_sig:
-            self.grid.assign(grid.reshape(-1))
-            self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
-                                   float(grid.shape[0])])
-            self.grid_sig = sig
-        self.fused["qvel"].zero_()
-        self.fused["qfrc_applied"].zero_()
-        self.dtime.zero_()
+        self.update_state(worlds, grid, grid_cell, grid_ox, grid_oy, seconds,
+                          hfield, nrow, ncol, extent)
+        qpos, qvel = self.state_arrays()
+        qvel.zero_()
         self.index.clear()
         self.throttle_arr.fill_(BASE_THROTTLE)
-        self.reset_metrics()
 
     def live_grid(self, cx, cy, grid_path):
         b = open(grid_path, "rb").read()
@@ -373,16 +435,16 @@ class Session:
             return -1
         key = max(keys)
         self.restore_steps.fill_(key)
+        qpos, qvel = self.state_arrays()
         wp.launch(statebuf.restore_state_kernel, dim=(self.nworld,),
                   inputs=[self.state_buf, self.restore_steps,
-                          self.fused["qpos"], self.fused["qvel"],
-                          self.dtime, *self.metrics])
+                          qpos, qvel,
+                          self.d.time if self.use_mj else self.dtime,
+                          *self.metrics])
         if step > 1000000000:
-            # Откат «на месте»: сбрасываем таймер застоя.
             self.metrics[2].zero_()
             self.metrics[3].assign(self.metrics[0])
-        wp.launch(fused.fused_pose_kernel, dim=(self.nworld,),
-                  inputs=fused.pose_inputs(self.fused))
+        self.pose_state()
         wp.synchronize()
         self.index = [(s, p) for s, p in self.index if s <= key]
         self.live_step(0, out_path)
@@ -401,29 +463,66 @@ class Session:
                 self.index.append((s, prog))
             if len(self.index) > statebuf.CAPACITY:
                 self.index = self.index[-statebuf.CAPACITY:]
-        xpos = self.fused["xpos"].numpy()[0]
-        xquat = self.fused["xquat"].numpy()[0]
-        xvel = self.fused["cvel"].numpy()[0]
-        p_active = self.fused["p_active"].numpy()[0]
-        p_sw = self.fused["wheel_sw"].numpy()[0]
-        wa = self.fused["wheel_axle"].numpy()[0]
-        out = bytearray()
-        out += struct.pack("<3f4f", *xpos[B_FRAME], *xquat[B_FRAME])
-        out += struct.pack("<3f4f", *xpos[B_STEER], *xquat[B_STEER])
-        out += struct.pack("<3f", *xvel[B_FRAME][3:6])
-        out += struct.pack("<3f", *xvel[B_FRAME][:3])
-        for i in range(MAX_WHEELS):
-            is_sw = int(p_sw[i]) == 1
-            bid = B_SW + i if is_sw else B_FW + i
-            active = int(p_active[i])
-            q_axle = quat_from_z_to(wa[i])
-            gq = quat_mul(xquat[bid], q_axle)
-            out += struct.pack("<I3f4f3f", active, *xpos[bid], *gq,
-                               *xvel[bid][3:6])
-        out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
-                                    for k in (0, 1, 2, 4, 5, 6)))
+        if self.use_mj:
+            mj = self.mj
+            xpos = self.d.xpos.numpy()[0]
+            xquat = self.d.xquat.numpy()[0]
+            xvel = self.d.cvel.numpy()[0]
+            active = self.params["p_active"].numpy()[0]
+            groups = self.params["p_wheel_group"].numpy()[0]
+            axle = self.params["p_axle"].numpy()[0]
+            out = bytearray()
+            out += struct.pack("<3f4f", *xpos[mj.B_FRAME], *xquat[mj.B_FRAME])
+            out += struct.pack("<3f4f", *xpos[mj.B_STEER], *xquat[mj.B_STEER])
+            out += struct.pack("<3f", *xvel[mj.B_FRAME][3:6])
+            out += struct.pack("<3f", *xvel[mj.B_FRAME][:3])
+            packed = 0
+            for slot in range(mj.N_WHEELS):
+                if packed >= MAX_WHEELS:
+                    break
+                if active[slot] == 0:
+                    continue
+                group = int(groups[slot])
+                k = slot % MAX_WHEELS
+                bid = (mj.B_SW if group == 0 else (mj.B_FW if group == 1 else mj.B_BW)) + k
+                gq = quat_mul(xquat[bid], quat_from_z_to(axle[slot]))
+                out += struct.pack("<I3f4f3f", 1, *xpos[bid], *gq,
+                                   *xvel[bid][3:6])
+                packed += 1
+            while packed < MAX_WHEELS:
+                out += struct.pack("<I3f4f3f", 0, *([0.0] * 10))
+                packed += 1
+            out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
+                                        for k in (0, 1, 2, 4, 5, 6)))
+            out += struct.pack("<3f4f3f3f", *xpos[mj.B_BOGIE],
+                               *xquat[mj.B_BOGIE], *xvel[mj.B_BOGIE][3:6],
+                               *xvel[mj.B_BOGIE][:3])
+        else:
+            xpos = self.fused["xpos"].numpy()[0]
+            xquat = self.fused["xquat"].numpy()[0]
+            xvel = self.fused["cvel"].numpy()[0]
+            p_active = self.fused["p_active"].numpy()[0]
+            p_sw = self.fused["wheel_sw"].numpy()[0]
+            wa = self.fused["wheel_axle"].numpy()[0]
+            out = bytearray()
+            out += struct.pack("<3f4f", *xpos[B_FRAME], *xquat[B_FRAME])
+            out += struct.pack("<3f4f", *xpos[B_STEER], *xquat[B_STEER])
+            out += struct.pack("<3f", *xvel[B_FRAME][3:6])
+            out += struct.pack("<3f", *xvel[B_FRAME][:3])
+            for i in range(MAX_WHEELS):
+                is_sw = int(p_sw[i]) == 1
+                bid = B_SW + i if is_sw else B_FW + i
+                active = int(p_active[i])
+                q_axle = quat_from_z_to(wa[i])
+                gq = quat_mul(xquat[bid], q_axle)
+                out += struct.pack("<I3f4f3f", active, *xpos[bid], *gq,
+                                   *xvel[bid][3:6])
+            out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
+                                        for k in (0, 1, 2, 4, 5, 6)))
+            out += struct.pack("<3f4f3f3f", *([0.0] * 13))
         with open(out_path, "wb") as f:
             f.write(out)
+        st = self.metrics[7].numpy()
 
     def update_grid(self, grid, grid_cell, grid_ox, grid_oy):
         sig = (grid.shape, float(grid_ox), float(grid_oy),
@@ -441,26 +540,15 @@ class Session:
             pad = dict(worlds[-1])
             pad["can_drive"] = 0
             worlds = worlds + [pad] * (self.nworld - self.n_req)
-        self.update_fused(worlds, grid, grid_cell, grid_ox, grid_oy, seconds)
-        self.update_grid(grid, grid_cell, grid_ox, grid_oy)
+        self.update_state(worlds, grid, grid_cell, grid_ox, grid_oy, seconds,
+                          hfield, nrow, ncol, extent)
         self.throttle_arr.fill_(BASE_THROTTLE)
-        self.dtime.zero_()
-        self.reset_metrics()
         self.index.clear()
 
     def run_chunk(self, nsteps, throttles, out_path):
         self.throttle_arr.assign(np.array(throttles, dtype=np.float32))
-        chunks = nsteps // statebuf.SAVE_EVERY
-        for _ in range(chunks):
-            wp.capture_launch(self.chunk_graph)
-        rem = nsteps % statebuf.SAVE_EVERY
-        for _ in range(rem):
-            wp.launch(fused.fused_step, dim=(nworld := self.nworld,),
-                      inputs=fused.fused_inputs(
-                          self.fused, self.grid, self.grid_meta,
-                          self.metrics, DT))
-            wp.launch(statebuf.save_state_kernel, dim=(nworld,),
-                      inputs=self.save_inputs())
+        for _ in range(nsteps):
+            self.step_once()
         wp.synchronize()
         step = self.metrics[7].numpy()
         far = self.metrics[0].numpy()
@@ -478,17 +566,19 @@ class Session:
             f.write(out)
 
     def restore_worlds(self):
+        qpos, qvel = self.state_arrays()
         wp.launch(statebuf.restore_world_kernel, dim=(self.nworld,),
                   inputs=[self.state_buf, self.restore_steps, self.restore_mask,
-                          self.fused["qpos"], self.fused["qvel"], self.dtime,
+                          qpos, qvel,
+                          self.d.time if self.use_mj else self.dtime,
                           *self.metrics])
-        wp.launch(fused.fused_pose_kernel, dim=(self.nworld,),
-                  inputs=fused.pose_inputs(self.fused))
+        self.pose_state()
         wp.synchronize()
 
 
 def main():
     t0 = time.perf_counter()
+    wp.config.enable_mathdx_solver = False
     wp.init()
     wp.set_device("cuda:0")
     serve = "--serve" in sys.argv

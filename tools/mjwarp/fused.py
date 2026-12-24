@@ -680,7 +680,7 @@ def make_state(nworld, worlds, route, grid, grid_cell, grid_ox, grid_oy,
     beam_body = np.zeros((nworld, worker.MAX_BEAMS + worker.MAX_STEER_BEAMS),
                          dtype=np.int32)
 
-    qpos0 = np.zeros((nworld, 20), dtype=np.float32)
+    qpos0 = np.zeros((nworld, worker.NQ_STATE), dtype=np.float32)
     qpos0[:, 0:3] = place
     qpos0[:, 3] = 1.0
     for w, world in enumerate(worlds):
@@ -711,7 +711,7 @@ def make_state(nworld, worlds, route, grid, grid_cell, grid_ox, grid_oy,
                                else worker.B_FRAME)
 
     return dict(
-        qpos=W(qpos0), qvel=wp.zeros((nworld, 19), dtype=float),
+        qpos=W(qpos0), qvel=wp.zeros((nworld, worker.NV_STATE), dtype=float),
         qfrc_applied=wp.zeros((nworld, 19), dtype=float),
         xpos=wp.zeros((nworld, 15), dtype=wp.vec3),
         xquat=wp.full((nworld, 15), wp.quat(1.0, 0.0, 0.0, 0.0), dtype=wp.quat),

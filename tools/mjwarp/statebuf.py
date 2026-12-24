@@ -1,14 +1,14 @@
 """GPU-кольцевой буфер состояний для откатов: общий для headless и live.
 
 Хранит все `nworld` миров: qpos(20) + qvel(19) + time(1) + метрики(8)
-= 49 float на мир. Слот определяется номером шага: гонок за указатель нет.
+= 63 float на мир. Слот определяется номером шага: гонок за указатель нет.
 """
 
 import warp as wp
 
-STATE_PER_WORLD = 49
-NQ = 20
-NV = 19
+STATE_PER_WORLD = 63
+NQ = 27
+NV = 26
 CAPACITY = 480
 SAVE_EVERY = 30
 
@@ -37,16 +37,16 @@ def save_state_kernel(
             buf[slot, w, k] = qpos[w, k]
         for k in range(NV):
             buf[slot, w, NQ + k] = qvel[w, k]
-        buf[slot, w, 39] = dtime[0]
-        buf[slot, w, 40] = m0[w]
-        buf[slot, w, 41] = m1[w]
-        buf[slot, w, 42] = m2[w]
-        buf[slot, w, 43] = m3[w]
-        buf[slot, w, 44] = m4[w]
-        buf[slot, w, 45] = float(m5[w])
-        buf[slot, w, 46] = float(m6[w])
-        buf[slot, w, 47] = float(m7[w])
-        buf[slot, w, 48] = m8[w]
+        buf[slot, w, NQ + NV] = dtime[0]
+        buf[slot, w, NQ + NV + 1 + 0] = m0[w]
+        buf[slot, w, NQ + NV + 1 + 1] = m1[w]
+        buf[slot, w, NQ + NV + 1 + 2] = m2[w]
+        buf[slot, w, NQ + NV + 1 + 3] = m3[w]
+        buf[slot, w, NQ + NV + 1 + 4] = m4[w]
+        buf[slot, w, NQ + NV + 1 + 5] = float(m5[w])
+        buf[slot, w, NQ + NV + 1 + 6] = float(m6[w])
+        buf[slot, w, NQ + NV + 1 + 7] = float(m7[w])
+        buf[slot, w, NQ + NV + 1 + 8] = m8[w]
 
 
 @wp.kernel(module="unique", enable_backward=False)
@@ -72,16 +72,16 @@ def restore_state_kernel(
         qpos[w, k] = buf[s, w, k]
     for k in range(NV):
         qvel[w, k] = buf[s, w, NQ + k]
-    dtime[0] = buf[s, w, 39]
-    m0[w] = buf[s, w, 40]
-    m1[w] = buf[s, w, 41]
-    m2[w] = buf[s, w, 42]
-    m3[w] = buf[s, w, 43]
-    m4[w] = buf[s, w, 44]
-    m5[w] = int(buf[s, w, 45])
-    m6[w] = int(buf[s, w, 46])
-    m7[w] = int(buf[s, w, 47])
-    m8[w] = buf[s, w, 48]
+    dtime[0] = buf[s, w, NQ + NV]
+    m0[w] = buf[s, w, NQ + NV + 1 + 0]
+    m1[w] = buf[s, w, NQ + NV + 1 + 1]
+    m2[w] = buf[s, w, NQ + NV + 1 + 2]
+    m3[w] = buf[s, w, NQ + NV + 1 + 3]
+    m4[w] = buf[s, w, NQ + NV + 1 + 4]
+    m5[w] = int(buf[s, w, NQ + NV + 1 + 5])
+    m6[w] = int(buf[s, w, NQ + NV + 1 + 6])
+    m7[w] = int(buf[s, w, NQ + NV + 1 + 7])
+    m8[w] = buf[s, w, NQ + NV + 1 + 8]
 
 
 @wp.kernel(module="unique", enable_backward=False)
@@ -110,13 +110,13 @@ def restore_world_kernel(
         qpos[w, k] = buf[s, w, k]
     for k in range(NV):
         qvel[w, k] = buf[s, w, NQ + k]
-    dtime[0] = buf[s, w, 39]
-    m0[w] = buf[s, w, 40]
-    m1[w] = buf[s, w, 41]
-    m2[w] = buf[s, w, 42]
-    m3[w] = buf[s, w, 43]
-    m4[w] = buf[s, w, 44]
-    m5[w] = int(buf[s, w, 45])
-    m6[w] = int(buf[s, w, 46])
-    m7[w] = int(buf[s, w, 47])
-    m8[w] = buf[s, w, 48]
+    dtime[0] = buf[s, w, NQ + NV]
+    m0[w] = buf[s, w, NQ + NV + 1 + 0]
+    m1[w] = buf[s, w, NQ + NV + 1 + 1]
+    m2[w] = buf[s, w, NQ + NV + 1 + 2]
+    m3[w] = buf[s, w, NQ + NV + 1 + 3]
+    m4[w] = buf[s, w, NQ + NV + 1 + 4]
+    m5[w] = int(buf[s, w, NQ + NV + 1 + 5])
+    m6[w] = int(buf[s, w, NQ + NV + 1 + 6])
+    m7[w] = int(buf[s, w, NQ + NV + 1 + 7])
+    m8[w] = buf[s, w, NQ + NV + 1 + 8]

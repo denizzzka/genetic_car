@@ -299,6 +299,33 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
             putU32(b, motor);
             putU32(b, active);
         }
+        putU32(b, cast(uint) f.joints.length);
+        foreach (j; f.joints)
+        {
+            putU32(b, cast(uint) j.pivot);
+            putVec3(b, j.pivot < f.nodes.length
+                ? Vector3f(f.nodes[j.pivot].pos.x, f.nodes[j.pivot].pos.y,
+                           f.nodes[j.pivot].pos.z)
+                : Vector3f(0, 0, 0));
+            putVec3(b, Vector3f(j.axis.x, j.axis.y, j.axis.z));
+            putF32(b, j.minAngle);
+            putF32(b, j.maxAngle);
+            putU32(b, cast(uint) j.childNodes.length);
+            foreach (n; j.childNodes)
+                putU32(b, cast(uint) n);
+        }
+        putU32(b, cast(uint) f.nodes.length);
+        foreach (n; f.nodes)
+            putVec3(b, Vector3f(n.pos.x, n.pos.y, n.pos.z));
+        putU32(b, cast(uint) f.beams.length);
+        foreach (bm; f.beams)
+        {
+            putU32(b, cast(uint) bm.a);
+            putU32(b, cast(uint) bm.b);
+        }
+        putU32(b, cast(uint) f.anchors.length);
+        foreach (a; f.anchors)
+            putU32(b, cast(uint) a.node);
     }
 
     b ~= staticTail(seconds, tcfg);
@@ -764,6 +791,10 @@ struct MjLiveSnapshot
     Vector3f frameVel;
     Vector3f frameAngVel;
     MjWheelPose[mjMaxWheels] wheels;
+    Vector3f bogiePos;
+    Quaternionf bogieRot;
+    Vector3f bogieVel;
+    Vector3f bogieAngVel;
     float farthest;
     float reachTime;
     float stall;
@@ -818,7 +849,7 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
     import std.format : format;
     server_.command("LIVE_STEP %d %.6f".format(nsteps, throttle));
     const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
-    enforce(raw.length == 368, "неверный размер снимка MJWarp live");
+    enforce(raw.length == 420, "неверный размер снимка MJWarp live");
     size_t off = 0;
 
     Vector3f readVec()
@@ -857,6 +888,10 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
         s.wheels[i].orientation = readQuat();
         s.wheels[i].velocity = readVec();
     }
+    s.bogiePos = readVec();
+    s.bogieRot = readQuat();
+    s.bogieAngVel = readVec();
+    s.bogieVel = readVec();
     const ubyte[24] m = raw[off .. off + 24];
     s.farthest = littleEndianToNative!float(m[0 .. 4]);
     s.reachTime = littleEndianToNative!float(m[4 .. 8]);

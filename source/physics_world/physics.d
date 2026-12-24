@@ -106,6 +106,15 @@ Frame placedFrame(const Frame f)
     r.nodes = f.nodes.dup;
     r.beams = cast(EphemeralBeam[]) f.beams;
     r.anchors = f.anchors.dup;
+    r.joints.length = f.joints.length;
+    foreach (i, j; f.joints)
+    {
+        r.joints[i].pivot = j.pivot;
+        r.joints[i].axis = j.axis;
+        r.joints[i].minAngle = j.minAngle;
+        r.joints[i].maxAngle = j.maxAngle;
+        r.joints[i].childNodes = j.childNodes.dup;
+    }
     r.motorPower = f.motorPower;
     foreach (ref n; r.nodes)
         n.pos += off;
