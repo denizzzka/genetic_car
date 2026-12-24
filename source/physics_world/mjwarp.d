@@ -562,14 +562,181 @@ MjRunResult[] runMjWarpBatch(const Buggy[] buggies, double seconds,
         return runMjWarpBatchImpl(buggies, seconds, tcfg, workDir);
 }
 
+/// Метка прогресса для откатов в headless: та же политика, что в liveHistory.
+private struct StepSnap
+{
+    double time;
+    double progress;
+}
+
 private MjRunResult[] runMjWarpBatchImpl(const Buggy[] buggies, double seconds,
     const TerrainConfig tcfg, string workDir)
 {
+    import std.algorithm : map;
+    import std.math : abs, lround;
+    import std.array : array, join;
+    import genetics.fitness : finishScore;
+    import physics_world.history : History;
+    import physics_world.retry : RetryState, retryable;
+
     enforce(buggies.length > 0, "пустой MJWarp-пакет");
+    const size_t n = buggies.length;
     ensureServer(buggies[0], seconds, tcfg, workDir);
     writeMjWarpBatch(server_.inPath, buggies, server_.seconds, tcfg);
-    server_.command("RUN");
-    return readMjWarpResults(server_.outPath);
+    server_.command("RUN_INIT");
+
+    auto retries = new RetryState[n];
+    auto history = new History!StepSnap[n];
+    foreach (ref h; history)
+    {
+        h.interval = 0.25;
+        h.span = 120.0;
+    }
+    auto far = new double[n], reach = new double[n], stall = new double[n];
+    auto lat = new double[n], simTime = new double[n];
+    auto prevFar = new double[n], prevTime = new double[n];
+    auto step = new int[n], done = new int[n], outcome = new int[n];
+    auto mask = new ubyte[n], restoreStep = new int[n];
+    auto thrText = new string[n];
+
+    const double dt = 1.0 / 120.0;
+    const size_t chunk = 30;
+    const int maxStep = cast(int) lround(seconds / dt);
+
+    while (true)
+    {
+        int hi = 0;
+        foreach (s; step)
+            if (s > hi) hi = s;
+        if (hi >= maxStep)
+            break;
+
+        foreach (w; 0 .. n)
+            thrText[w] = format("%.6f", retries[w].throttle(simTime[w]));
+        server_.command("RUN_CHUNK %d %s".format(chunk, thrText.join(" ")));
+
+        const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
+        size_t off = 0;
+        T readLe(T)()
+        {
+            const ubyte[4] v = raw[off .. off + 4];
+            off += 4;
+            return littleEndianToNative!T(v);
+        }
+        const uint nw = readLe!uint();
+        enforce(nw == n, "неверное число миров в ответе чанка MJWarp");
+        foreach (w; 0 .. n)
+        {
+            step[w] = readLe!int();
+            far[w] = readLe!float();
+            reach[w] = readLe!float();
+            stall[w] = readLe!float();
+            lat[w] = readLe!float();
+            done[w] = readLe!int();
+            outcome[w] = readLe!int();
+        }
+        enforce(off == raw.length, "короткий ответ чанка MJWarp");
+
+        mask[] = 0;
+        bool anyRestore;
+        foreach (w; 0 .. n)
+        {
+            simTime[w] = step[w] * dt;
+            const double span = simTime[w] - prevTime[w];
+            const double speed = span > 0.0
+                ? abs(far[w] - prevFar[w]) / span : 0.0;
+            retries[w].observe(simTime[w], far[w], speed);
+            prevFar[w] = far[w];
+            prevTime[w] = simTime[w];
+            if (done[w] == 0)
+                history[w].maybeCapture(
+                    StepSnap(simTime[w], far[w]), simTime[w]);
+
+            if (done[w] != 0)
+            {
+                const RunOutcome why = mjOutcome(cast(uint) outcome[w]);
+                if (retryable(why) && retries[w].canRetry(far[w]))
+                {
+                    retries[w].beginFailure(why, simTime[w], far[w]);
+                    StepSnap* snap;
+                    double from, to;
+                    if (retries[w].select(history[w], snap, from, to, simTime[w]))
+                    {
+                        const auto last = snap !is null ? snap : history[w].latest();
+                        if (last !is null)
+                        {
+                            mask[w] = 1;
+                            restoreStep[w] = cast(int) lround(last.time / dt);
+                            simTime[w] = last.time;
+                            prevFar[w] = last.progress;
+                            prevTime[w] = last.time;
+                            anyRestore = true;
+                        }
+                        else
+                            history[w].truncateAfter(simTime[w]);
+                        retries[w].noteRestore(simTime[w]);
+                        continue;
+                    }
+                    retries[w].reset();
+                }
+                done[w] = 1;
+            }
+            else if (retries[w].outOfTime(simTime[w]))
+            {
+                if (retries[w].canRetry(far[w]))
+                {
+                    StepSnap* snap;
+                    double from, to;
+                    if (retries[w].noProgress(history[w], snap, from, to,
+                        simTime[w]))
+                    {
+                        const auto last = snap !is null ? snap : history[w].latest();
+                        if (last !is null)
+                        {
+                            mask[w] = 1;
+                            restoreStep[w] = cast(int) lround(last.time / dt);
+                            simTime[w] = last.time;
+                            prevFar[w] = last.progress;
+                            prevTime[w] = last.time;
+                            anyRestore = true;
+                        }
+                        else
+                            history[w].truncateAfter(simTime[w]);
+                        retries[w].noteRestore(simTime[w]);
+                        continue;
+                    }
+                }
+                retries[w].reset();
+                done[w] = 1;
+            }
+            else if (retries[w].succeeded(far[w]))
+                retries[w].reset();
+        }
+
+        if (anyRestore)
+        {
+            string hex;
+            foreach (b; mask)
+                hex ~= format("%02x", b);
+            server_.command("RESTORE %s %s".format(hex,
+                restoreStep[0 .. n].map!(v => format("%d", v)).array.join(" ")));
+            foreach (w; 0 .. n)
+                if (mask[w]) step[w] = restoreStep[w];
+        }
+    }
+
+    MjRunResult[] res;
+    foreach (w; 0 .. n)
+    {
+        const float score = far[w] >= 16.0
+            ? finishScore(far[w], seconds, reach[w], cast(float) lat[w], 0.0)
+            : 0.0f;
+        res ~= MjRunResult(score, far[w], reach[w],
+            cast(uint) buggies[w].frame.anchors.length,
+            cast(uint) buggies[w].frame.beams.length,
+            cast(uint) outcome[w], done[w] == 0);
+    }
+    return res;
 }
 
 /// Поза одного колеса из GPU-снимка, в порядке якорей каркаса.

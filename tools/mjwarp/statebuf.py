@@ -30,7 +30,7 @@ def save_state_kernel(
     m8: wp.array1d[float],
 ):
     w = wp.tid()
-    step = int(m7[0])
+    step = int(m7[w])
     if step % SAVE_EVERY == 0:
         slot = (step // SAVE_EVERY) % buf.shape[0]
         for k in range(NQ):
@@ -67,7 +67,45 @@ def restore_state_kernel(
     m8: wp.array1d[float],
 ):
     w = wp.tid()
-    s = slot_arr[0]
+    s = (int(step_arr[w]) // SAVE_EVERY) % buf.shape[0]
+    for k in range(NQ):
+        qpos[w, k] = buf[s, w, k]
+    for k in range(NV):
+        qvel[w, k] = buf[s, w, NQ + k]
+    dtime[0] = buf[s, w, 39]
+    m0[w] = buf[s, w, 40]
+    m1[w] = buf[s, w, 41]
+    m2[w] = buf[s, w, 42]
+    m3[w] = buf[s, w, 43]
+    m4[w] = buf[s, w, 44]
+    m5[w] = int(buf[s, w, 45])
+    m6[w] = int(buf[s, w, 46])
+    m7[w] = int(buf[s, w, 47])
+    m8[w] = buf[s, w, 48]
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def restore_world_kernel(
+    buf: wp.array3d[float],
+    step_arr: wp.array1d[int],
+    mask: wp.array1d[int],
+    qpos: wp.array2d[float],
+    qvel: wp.array2d[float],
+    dtime: wp.array1d[float],
+    m0: wp.array1d[float],
+    m1: wp.array1d[float],
+    m2: wp.array1d[float],
+    m3: wp.array1d[float],
+    m4: wp.array1d[float],
+    m5: wp.array1d[int],
+    m6: wp.array1d[int],
+    m7: wp.array1d[int],
+    m8: wp.array1d[float],
+):
+    w = wp.tid()
+    if mask[w] == 0:
+        return
+    s = (int(step_arr[w]) // SAVE_EVERY) % buf.shape[0]
     for k in range(NQ):
         qpos[w, k] = buf[s, w, k]
     for k in range(NV):

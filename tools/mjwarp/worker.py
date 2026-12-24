@@ -206,10 +206,11 @@ class Session:
                                    float(grid.shape[0])], dtype=float)
         self.state_buf = wp.zeros((statebuf.CAPACITY, nworld,
                                    statebuf.STATE_PER_WORLD), dtype=float)
-        self.restore_slot = wp.zeros(1, dtype=wp.int32)
+        self.restore_steps = wp.zeros(nworld, dtype=wp.int32)
+        self.restore_mask = wp.zeros(nworld, dtype=wp.int32)
         self.index = []
         self.grid_sig = None
-        self.throttle_arr = wp.array([BASE_THROTTLE], dtype=float)
+        self.throttle_arr = wp.full(nworld, BASE_THROTTLE, dtype=float)
         self.dtime = wp.zeros(1, dtype=float)
         self.metrics = (
             wp.zeros(nworld, dtype=float),          # farthest
@@ -249,6 +250,15 @@ class Session:
             wp.launch(statebuf.save_state_kernel, dim=(nworld,),
                       inputs=self.save_inputs())
         self.live_graph = cap1.graph
+        with wp.ScopedCapture() as capc:
+            for _ in range(statebuf.SAVE_EVERY):
+                wp.launch(fused.fused_step, dim=(nworld,),
+                          inputs=fused.fused_inputs(
+                              self.fused, self.grid, self.grid_meta,
+                              self.metrics, DT))
+                wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                          inputs=self.save_inputs())
+        self.chunk_graph = capc.graph
         self.capture_s = time.perf_counter() - t0
         self.reset_metrics = reset_metrics
 
@@ -362,10 +372,9 @@ class Session:
         if not keys:
             return -1
         key = max(keys)
-        self.restore_slot.fill_((key // statebuf.SAVE_EVERY)
-                                % statebuf.CAPACITY)
+        self.restore_steps.fill_(key)
         wp.launch(statebuf.restore_state_kernel, dim=(self.nworld,),
-                  inputs=[self.state_buf, self.restore_slot,
+                  inputs=[self.state_buf, self.restore_steps,
                           self.fused["qpos"], self.fused["qvel"],
                           self.dtime, *self.metrics])
         if step > 1000000000:
@@ -416,6 +425,67 @@ class Session:
         with open(out_path, "wb") as f:
             f.write(out)
 
+    def update_grid(self, grid, grid_cell, grid_ox, grid_oy):
+        sig = (grid.shape, float(grid_ox), float(grid_oy),
+               float(grid_cell), float(grid[0, 0]), float(grid[-1, -1]))
+        if sig != self.grid_sig:
+            self.grid.assign(grid.reshape(-1))
+            self.grid_meta.assign([grid_ox, grid_oy, 1.0 / grid_cell,
+                                   float(grid.shape[0])])
+            self.grid_sig = sig
+
+    def run_init(self, in_path):
+        n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
+        assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
+        if n_req < self.nworld:
+            pad = dict(worlds[-1])
+            pad["can_drive"] = 0
+            worlds = worlds + [pad] * (self.nworld - n_req)
+        self.update_fused(worlds, grid, grid_cell, grid_ox, grid_oy, seconds)
+        self.update_grid(grid, grid_cell, grid_ox, grid_oy)
+        self.throttle_arr.fill_(BASE_THROTTLE)
+        self.dtime.zero_()
+        self.reset_metrics()
+        self.index.clear()
+
+    def run_chunk(self, nsteps, throttles, out_path):
+        self.throttle_arr.assign(np.array(throttles, dtype=np.float32))
+        chunks = nsteps // statebuf.SAVE_EVERY
+        for _ in range(chunks):
+            wp.capture_launch(self.chunk_graph)
+        rem = nsteps % statebuf.SAVE_EVERY
+        for _ in range(rem):
+            wp.launch(fused.fused_step, dim=(nworld := self.nworld,),
+                      inputs=fused.fused_inputs(
+                          self.fused, self.grid, self.grid_meta,
+                          self.metrics, DT))
+            wp.launch(statebuf.save_state_kernel, dim=(nworld,),
+                      inputs=self.save_inputs())
+        wp.synchronize()
+        step = self.metrics[7].numpy()
+        far = self.metrics[0].numpy()
+        reach = self.metrics[1].numpy()
+        stall = self.metrics[2].numpy()
+        lat = self.metrics[4].numpy()
+        done = self.metrics[5].numpy()
+        outcome = self.metrics[6].numpy()
+        out = bytearray(struct.pack("<I", self.nworld))
+        for w in range(self.nworld):
+            out += struct.pack("<iffffii", int(step[w]), float(far[w]),
+                               float(reach[w]), float(stall[w]), float(lat[w]),
+                               int(done[w]), int(outcome[w]))
+        with open(out_path, "wb") as f:
+            f.write(out)
+
+    def restore_worlds(self):
+        wp.launch(statebuf.restore_world_kernel, dim=(self.nworld,),
+                  inputs=[self.state_buf, self.restore_steps, self.restore_mask,
+                          self.fused["qpos"], self.fused["qvel"], self.dtime,
+                          *self.metrics])
+        wp.launch(fused.fused_pose_kernel, dim=(self.nworld,),
+                  inputs=fused.pose_inputs(self.fused))
+        wp.synchronize()
+
 
 def main():
     t0 = time.perf_counter()
@@ -443,6 +513,20 @@ def main():
             cmd = line.strip()
             if cmd == "RUN":
                 session.run(in_path, out_path)
+            elif cmd == "RUN_INIT":
+                session.run_init(in_path)
+            elif cmd.startswith("RUN_CHUNK "):
+                parts = cmd.split()
+                session.run_chunk(int(parts[1]),
+                                  [float(x) for x in parts[2:]], out_path)
+            elif cmd.startswith("RESTORE "):
+                parts = cmd.split()
+                mask = bytes.fromhex(parts[1])
+                steps = np.array([int(x) for x in parts[2:]], dtype=np.int32)
+                session.restore_mask.assign(
+                    np.frombuffer(mask, dtype=np.int8).astype(np.int32))
+                session.restore_steps.assign(steps)
+                session.restore_worlds()
             elif cmd == "LIVE_INIT":
                 session.live_init(in_path)
             elif cmd.startswith("LIVE_STEP "):

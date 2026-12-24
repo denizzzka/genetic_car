@@ -477,7 +477,7 @@ def fused_step(
 
         energy = float(0.0)
         launch = wp.clamp(t / worker.THROTTLE_RAMP_SECONDS, 0.0, 1.0)
-        thr = throttle_arr[0]
+        thr = throttle_arr[w]
         thr = thr * launch if thr > 0.0 else thr
         ground_speed = wp.abs(vcom.y)
         allowed_surface = wp.max(ground_speed * (1.0 + WHEEL_SLIP_RATIO),
