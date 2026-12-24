@@ -158,6 +158,23 @@ private void runHeadless(const HeadlessOptions opt)
             gen + 1, batch.needPhysics.length, bestFitness(cur), meanFitness(cur),
             timing.toPhases(), now / 1000.0,
             cfg.logStats ? " | " ~ stats.line() : "");
+        if (opt.eliteStats)
+        {
+            import genetics.generation : fitnessSpread, eliteCount;
+            import genetics.chromosome : alleles;
+            const auto sp = fitnessSpread(cur);
+            size_t uniq;
+            foreach (i, e; cur)
+            {
+                bool seen;
+                foreach (j; 0 .. i)
+                    if (alleles(cur[j].chromosome) == alleles(e.chromosome))
+                        seen = true;
+                if (!seen) ++uniq;
+            }
+            writefln("ELITE_GEN %d cv=%.3f unique=%d elite=%d",
+                gen + 1, sp.cv, uniq, eliteCount(cur));
+        }
         prev = now;
     }
     if (opt.eliteStats)
