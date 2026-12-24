@@ -435,12 +435,12 @@ class Session:
             self.grid_sig = sig
 
     def run_init(self, in_path):
-        n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
+        self.n_req, seconds, nrow, ncol, extent, worlds, hfield, route, grid, grid_cell, grid_ox, grid_oy = load_batch(in_path)
         assert (nrow, ncol, extent) == (self.nrow, self.ncol, self.extent)
-        if n_req < self.nworld:
+        if self.n_req < self.nworld:
             pad = dict(worlds[-1])
             pad["can_drive"] = 0
-            worlds = worlds + [pad] * (self.nworld - n_req)
+            worlds = worlds + [pad] * (self.nworld - self.n_req)
         self.update_fused(worlds, grid, grid_cell, grid_ox, grid_oy, seconds)
         self.update_grid(grid, grid_cell, grid_ox, grid_oy)
         self.throttle_arr.fill_(BASE_THROTTLE)
@@ -469,8 +469,8 @@ class Session:
         lat = self.metrics[4].numpy()
         done = self.metrics[5].numpy()
         outcome = self.metrics[6].numpy()
-        out = bytearray(struct.pack("<I", self.nworld))
-        for w in range(self.nworld):
+        out = bytearray(struct.pack("<I", self.n_req))
+        for w in range(self.n_req):
             out += struct.pack("<iffffii", int(step[w]), float(far[w]),
                                float(reach[w]), float(stall[w]), float(lat[w]),
                                int(done[w]), int(outcome[w]))

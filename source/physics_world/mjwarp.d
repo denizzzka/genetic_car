@@ -32,6 +32,7 @@ import physics_world.terrain : TerrainConfig, terrainHeightAt;
 enum uint mjMagic = 0x42574A4D;  // "MJWB"
 enum uint mjMaxBeams = 64;
 enum uint mjMaxWheels = 6;
+enum size_t mjPoolWorlds = 100;  ///< POOL_WORLDS воркера
 /// Базовый кэш аналитических высот на GPU: 513×513 с шагом 0.25 м (±64 м).
 enum uint mjGridRows = 513;
 enum float mjGridCell = 0.25f;
@@ -716,10 +717,15 @@ private MjRunResult[] runMjWarpBatchImpl(const Buggy[] buggies, double seconds,
         if (anyRestore)
         {
             string hex;
-            foreach (b; mask)
+            size_t restoreLen = max(n, mjPoolWorlds);
+            ubyte[] fullMask = new ubyte[restoreLen];
+            int[] fullSteps = new int[restoreLen];
+            fullMask[0 .. n] = mask[];
+            fullSteps[0 .. n] = restoreStep[0 .. n];
+            foreach (b; fullMask)
                 hex ~= format("%02x", b);
             server_.command("RESTORE %s %s".format(hex,
-                restoreStep[0 .. n].map!(v => format("%d", v)).array.join(" ")));
+                fullSteps.map!(v => format("%d", v)).array.join(" ")));
             foreach (w; 0 .. n)
                 if (mask[w]) step[w] = restoreStep[w];
         }
