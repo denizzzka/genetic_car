@@ -300,6 +300,8 @@ private RunOutcome frameCabinContact(const Frame f)
 enum double physicsSimSeconds = 120.0; ///< окно заезда, 2 минуты
 enum float physicsNominalSpeed = 4.0f;    ///< м/с фитнеса — дистанция-норма
 enum float physicsSpeedCap = 2.0f;        ///< потолок счёта
+enum double physicsEnergyRate = 12000.0; ///< Дж/с нормы затрат  ///< Дж/с нормы затрат
+enum double physicsEnergyWeight = 1.0;   ///< вес штрафа за энергию
 
 struct PhysicsResult
 {
@@ -307,6 +309,7 @@ struct PhysicsResult
     bool survived = false;
     double distance = 0.0;
     double reachTime = 0.0;
+    double energy = 0.0;
     size_t wheels = 0;
     size_t beams = 0;
     RunOutcome why = RunOutcome.none;
@@ -324,6 +327,7 @@ struct FitnessSnapshot
     double reachTime;
     float lateral;
     bool passedStart;
+    double energy;
 }
 
 alias FitnessHistory = History!FitnessSnapshot;
@@ -394,6 +398,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     double farthest = 0.0;
     double reachTime = seconds;
     float lateral = 0.0f;
+    double energy = 0.0;
 
     FitnessHistory history;
     RetryState retry;
@@ -406,6 +411,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
         reachTime = snap.reachTime;
         lateral = snap.lateral;
         passedStart = snap.passedStart;
+        energy = snap.energy;
         retry.noteRestore(physics.time);
         history.truncateAfter(snap.time);
         return true;
@@ -497,6 +503,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
 
     r.distance = farthest;
     r.reachTime = reachTime;
+    r.energy = energy;
     if (!passedStart)
     {
         r.score = 0.0f;
@@ -505,7 +512,7 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     // Зачёт — дожившим и остановившимся (переворот, застревание, кабина
     // коснулась земли) по пройденной дистанции; развалившийся каркас — 0.
     if (!structuralFailure(r.why))
-        r.score = finishScore(farthest, seconds, reachTime, lateral);
+        r.score = finishScore(farthest, seconds, energy, lateral);
     if (r.why != RunOutcome.none)
         return r;
 
@@ -513,16 +520,16 @@ private PhysicsResult physicsFitnessRun(const Buggy buggy, double seconds)
     return r;
 }
 
-/// Счёт заезда: пройденная дуга с квадратичным штрафом за скорость
-/// и мягким штрафом за съезд с коридора. Максимум при v_avg ≈ номиналу.
-float finishScore(double farthest, double seconds, double reachTime,
+/// Счёт заезда: пройденная дуга, ослабленная затратами энергии моторов
+/// и мягким штрафом за съезд с коридора. Времени доезда отдельно нет:
+/// лишняя скорость наказывается через работу моторов и буксование.
+float finishScore(double farthest, double seconds, double energy,
     float lateral)
 {
-    const double avgSpeed = farthest / max(reachTime, 1.0);
-    const double vNorm = avgSpeed / physicsNominalSpeed;
     const double ratio = farthest / (physicsNominalSpeed * seconds);
+    const double eNorm = energy / (physicsEnergyRate * seconds);
     return clamp(cast(float)(ratio * corridorFactor(lateral)
-            / (1.0 + vNorm * vNorm)),
+            / (1.0 + physicsEnergyWeight * eNorm)),
         0.0f, physicsSpeedCap);
 }
 
@@ -540,16 +547,16 @@ unittest
 
 unittest
 {
-    // finishScore: дистанция важна, но квадратичный штраф гасит пользу от
-    // раннего доезда; вне коридора счёт падает.
+    // finishScore: дистанция важна, энергозатраты гасят бессмысленный
+    // разгон, вне коридора счёт падает.
     const float eps = 1e-5f;
-    assert(abs(finishScore(12.0, 3.0, 3.0, 0.0f) - 0.5) < eps);
-    assert(abs(finishScore(6.0, 3.0, 3.0, 0.0f) - 0.4) < eps);
-    assert(abs(finishScore(24.0, 3.0, 3.0, 0.0f) - 0.4) < eps);
-    assert(finishScore(6.0, 3.0, 1.5, 0.0f) < finishScore(6.0, 3.0, 3.0, 0.0f));
-    assert(finishScore(12.0, 3.0, 1.5, 0.0f) < finishScore(12.0, 3.0, 3.0, 0.0f));
-    assert(abs(finishScore(0.0, 3.0, 3.0, 0.0f) - 0.0f) < eps);
-    assert(finishScore(12.0, 3.0, 3.0, 100.0f) < 0.01f);
+    assert(abs(finishScore(12.0, 3.0, 0.0, 0.0f) - 1.0f) < eps);
+    assert(abs(finishScore(6.0, 3.0, 0.0, 0.0f) - 0.5f) < eps);
+    assert(abs(finishScore(24.0, 3.0, 12000.0, 0.0f) - 1.5) < eps);
+    assert(finishScore(12.0, 3.0, 6000.0, 0.0f)
+        < finishScore(12.0, 3.0, 0.0, 0.0f));
+    assert(abs(finishScore(0.0, 3.0, 0.0, 0.0f) - 0.0f) < eps);
+    assert(finishScore(12.0, 3.0, 0.0, 100.0f) < 0.01f);
 }
 
 /// Доля узлов, у которых есть зеркальный партнёр через плоскость X=0.

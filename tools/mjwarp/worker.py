@@ -46,6 +46,8 @@ BEAM_GROUND_EPS = 0.05
 WHEEL_BELOW = -0.1
 PHYSICS_NOMINAL_SPEED = 4.0
 PHYSICS_SPEED_CAP = 2.0
+PHYSICS_ENERGY_RATE = 12000.0
+PHYSICS_ENERGY_WEIGHT = 1.0
 ROUTE_MAX_LATERAL = 4.0
 STEER_GAIN = 1.0
 STEER_LIMIT_RAD = 0.25 * 3.14159265
@@ -403,6 +405,7 @@ def build_kernel():
         m_done: wp.array1d[int],
         m_outcome: wp.array1d[int],
         m_step: wp.array1d[int],
+        m_energy: wp.array1d[float],
         nroute: int,
         seconds: float,
         dt: float,
@@ -489,6 +492,7 @@ def build_kernel():
                 m_outcome[w] = 4
                 return
 
+        energy = float(0.0)
         launch = wp.clamp(t / THROTTLE_RAMP_SECONDS, 0.0, 1.0)
         thr = live_throttle[0]
         throttle = thr * launch if thr > 0.0 else thr
@@ -516,6 +520,7 @@ def build_kernel():
                 if wp.abs(drive) > cap:
                     drive = wp.sign(drive) * cap
                 t += drive
+                energy += wp.abs(drive * spin) * dt
             excess = wp.abs(spin) - allowed_surface / r
             if excess > 0.0:
                 gain = wp.min(WHEEL_SPIN_GAIN,
@@ -562,6 +567,7 @@ def build_kernel():
             qfrc_applied[w, D_STEER] = wp.clamp(torque, -300.0, 300.0)
 
         m_step[w] = step + 1
+        m_energy[w] += energy
 
     return control_and_metrics
 
@@ -805,6 +811,7 @@ class Session:
             wp.zeros(nworld, dtype=wp.int32),       # done
             wp.zeros(nworld, dtype=wp.int32),       # outcome
             wp.zeros(nworld, dtype=wp.int32),       # step
+            wp.zeros(nworld, dtype=float),          # energy
         )
         self.kernel = build_kernel()
 
@@ -928,10 +935,10 @@ class Session:
             # или развалился (балка/колесо под землёй) - счёт 0.
             if dist >= 16.0 and out_code not in (4, 5):
                 corridor = 1.0 / (1.0 + max(0.0, float(lat[w]) - 2.0) * 0.1)
-                v_norm = (dist / max(rt, 1.0)) / PHYSICS_NOMINAL_SPEED
+                e_norm = float(self.metrics[8].numpy()[w]) / (PHYSICS_ENERGY_RATE * seconds)
                 score = min(PHYSICS_SPEED_CAP,
                             (dist / (PHYSICS_NOMINAL_SPEED * seconds)) * corridor
-                            / (1.0 + v_norm * v_norm))
+                            / (1.0 + PHYSICS_ENERGY_WEIGHT * e_norm))
             scores.append(score)
             out += struct.pack("<fddIIII", score, dist, rt,
                                worlds[w]["nwheels"], worlds[w]["nbeams"],

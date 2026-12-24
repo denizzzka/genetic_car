@@ -380,6 +380,7 @@ final class BuggyPhysics
 
     /// Время симуляции этого мира, с: по нему ставятся снимки в буфер.
     private double elapsed_ = 0.0;
+    private double energy_ = 0.0;
     private double controlAccum_;
     private Vector3f[] heldDrive_;
     private Vector3f[] heldTraction_;
@@ -546,6 +547,7 @@ final class BuggyPhysics
         applyWheelSpinGovernor(controlPeriod * count);
         applySteer();
         applyHeldTorques();
+        energy_ += driveWork(dt * count);
         world.stepBatch(dt, count);
         elapsed_ += dt * count;
         syncBodies();
@@ -559,6 +561,19 @@ final class BuggyPhysics
     /// сбрасывается внутри него, поэтому подаётся каждый шаг заново. Пассивные
     /// колёса на осях катятся сами — их везёт сцепление с землёй.
     /// Номер машины в общем списке управления (для флота).
+    /// Механическая работа моторов за заезд, Дж.
+    double energy() @property const { return energy_; }
+    void energy(double v) @property { energy_ = v; }
+
+    private double driveWork(double span)
+    {
+        double sum = 0.0;
+        foreach (i, w; wheelBodies)
+            if (w !is null && i < heldDrive_.length)
+                sum += abs(dot(heldDrive_[i], w.angularVelocity));
+        return sum * span;
+    }
+
     void controlCar(uint index)
     {
         controlCar_ = index;
@@ -587,6 +602,7 @@ final class BuggyPhysics
             applySteer();
         }
         applyHeldTorques();
+        energy_ += driveWork(dt);
     }
 
     void afterStep(double dt)

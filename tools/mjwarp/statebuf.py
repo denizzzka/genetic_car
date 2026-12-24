@@ -1,12 +1,12 @@
 """GPU-кольцевой буфер состояний для откатов: общий для headless и live.
 
 Хранит все `nworld` миров: qpos(20) + qvel(19) + time(1) + метрики(8)
-= 48 float на мир. Слот определяется номером шага: гонок за указатель нет.
+= 49 float на мир. Слот определяется номером шага: гонок за указатель нет.
 """
 
 import warp as wp
 
-STATE_PER_WORLD = 48
+STATE_PER_WORLD = 49
 NQ = 20
 NV = 19
 CAPACITY = 480
@@ -27,6 +27,7 @@ def save_state_kernel(
     m5: wp.array1d[wp.int32],
     m6: wp.array1d[wp.int32],
     m7: wp.array1d[wp.int32],
+    m8: wp.array1d[float],
 ):
     w = wp.tid()
     step = int(m7[0])
@@ -45,6 +46,7 @@ def save_state_kernel(
         buf[slot, w, 45] = float(m5[w])
         buf[slot, w, 46] = float(m6[w])
         buf[slot, w, 47] = float(m7[w])
+        buf[slot, w, 48] = m8[w]
 
 
 @wp.kernel(module="unique", enable_backward=False)
@@ -62,6 +64,7 @@ def restore_state_kernel(
     m5: wp.array1d[wp.int32],
     m6: wp.array1d[wp.int32],
     m7: wp.array1d[wp.int32],
+    m8: wp.array1d[float],
 ):
     w = wp.tid()
     s = slot_arr[0]
@@ -78,3 +81,4 @@ def restore_state_kernel(
     m5[w] = int(buf[s, w, 45])
     m6[w] = int(buf[s, w, 46])
     m7[w] = int(buf[s, w, 47])
+    m8[w] = buf[s, w, 48]

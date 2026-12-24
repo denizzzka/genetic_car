@@ -330,6 +330,7 @@ def fused_step(
     m_done: wp.array1d[int],
     m_outcome: wp.array1d[int],
     m_step: wp.array1d[int],
+    m_energy: wp.array1d[float],
     throttle_arr: wp.array1d[float],
     nroute: int,
     seconds: float,
@@ -468,6 +469,7 @@ def fused_step(
         tau_steer = float(0.0)
         I_steer = steer_inertia[w]
 
+        energy = float(0.0)
         launch = wp.clamp(t / worker.THROTTLE_RAMP_SECONDS, 0.0, 1.0)
         thr = throttle_arr[0]
         thr = thr * launch if thr > 0.0 else thr
@@ -548,6 +550,7 @@ def fused_step(
                 if wp.abs(drive) > cap:
                     drive = wp.sign(drive) * cap
                 t += drive
+                energy += wp.abs(drive * spin) * hdt
             excess = wp.abs(spin) - allowed_surface / r
             if excess > 0.0:
                 gain = wp.min(WHEEL_SPIN_GAIN,
@@ -625,6 +628,7 @@ def fused_step(
         p_active, wheel_sw, root, q, vcom, omega, theta, omega_steer,
         com_local, piv)
     m_step[w] = step + 1
+    m_energy[w] += energy
 
 
 def make_state(nworld, worlds, route, grid, grid_cell, grid_ox, grid_oy,
