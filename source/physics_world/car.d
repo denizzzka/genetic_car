@@ -343,8 +343,8 @@ final class BuggyPhysics
     /// расширяем: рычаг живёт в том же мире, что и мастер.
     private PhysBody steer;
     private PhysSteerJoint steerJoint_;
-    private PhysBody bogie;
-    private size_t[] bogieBeams_;
+    private PhysBody[2] bogie;
+    private size_t[][2] bogieBeams_;
 
     /// Балки рулевой сборки: стойка вперёд от передней центральной ноды и, если
     /// на её конце поперечина, её половины. Все они едут на одном шарнире.
@@ -1334,12 +1334,16 @@ version (unittest)
         return p + placementOffset_;
     }
 
-    PhysBody bogieBody() @property { return bogie; }
+    PhysBody bogieBody(size_t side) @property
+    {
+        return side < bogie.length ? bogie[side] : null;
+    }
 
     private PhysBody beamOwner(size_t i)
     {
-        if (bogie !is null && bogieBeams_.canFind(i))
-            return bogie;
+        foreach (side; 0 .. bogie.length)
+            if (bogie[side] !is null && bogieBeams_[side].canFind(i))
+                return bogie[side];
         if (steer !is null && steerBeams_.canFind(i))
             return steer;
         return master;
@@ -1594,29 +1598,30 @@ version (unittest)
                 steerLimitRad);
         }
 
-        // ВРЕМЕННО: тестовая задняя тележка на одном ограниченном шарнире.
-        if (frame.joints.length > 0)
+        // ВРЕМЕННО: тестовые боковые тележки на ограниченных шарнирах.
+        foreach (side, j; frame.joints[0 .. min(2, frame.joints.length)])
         {
-            const auto j = frame.joints[0];
             const vec3 pivot = frame.nodes[j.pivot].pos;
-            bogie = world.createBody(BodyRole.bogie, BodyMotion.dynamicBody,
-                world.boxShape(Vector3f(0.05f, 0.05f, 0.05f)), 0.5f);
-            bogie.collidable = false;
-            bogie.gravity = gravityAccel;
-            bogie.linearDamping = bodyDamping;
-            bogie.angularDamping = Vector3f(bodyDamping, bodyDamping, bodyDamping);
-            bogie.inertia = Vector3f(0.2f, 0.2f, 0.2f);
-            bogie.worldTransform(pivot, Quaternionf.identity);
-            bogie.syncPose();
+            auto body = world.createBody(BodyRole.bogie, BodyMotion.dynamicBody,
+                world.boxShape(Vector3f(0.05f, 0.05f, 0.05f)), 0.3f);
+            body.tag = side;
+            body.collidable = false;
+            body.gravity = gravityAccel;
+            body.linearDamping = bodyDamping;
+            body.angularDamping = Vector3f(bodyDamping, bodyDamping, bodyDamping);
+            body.inertia = Vector3f(0.1f, 0.1f, 0.1f);
+            body.worldTransform(pivot, Quaternionf.identity);
+            body.syncPose();
+            bogie[side] = body;
             foreach (i, b; frame.beams)
             {
                 auto beam = cast(Beam) b;
                 if (beam is null)
                     continue;
                 if (j.childNodes.canFind(b.a) && j.childNodes.canFind(b.b))
-                    bogieBeams_ ~= i;
+                    bogieBeams_[side] ~= i;
             }
-            world.newRevoluteJoint(master, bogie, pivot, j.axis,
+            world.newRevoluteJoint(master, body, pivot, j.axis,
                 j.minAngle, j.maxAngle);
         }
 

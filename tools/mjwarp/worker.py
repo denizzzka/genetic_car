@@ -20,8 +20,8 @@ import warp as wp
 MAX_BEAMS = 64
 MAX_STEER_BEAMS = 16
 MAX_WHEELS = 6
-NQ_STATE = 27
-NV_STATE = 26
+NQ_STATE = 34
+NV_STATE = 33
 DT = 1.0 / 120.0
 POOL_WORLDS = int(os.environ.get("MJWARP_WORLDS", "100"))
 
@@ -477,14 +477,14 @@ class Session:
             out += struct.pack("<3f", *xvel[mj.B_FRAME][3:6])
             out += struct.pack("<3f", *xvel[mj.B_FRAME][:3])
             packed = 0
-            for slot in range(mj.N_WHEELS):
+            for slot in range(4 * MAX_WHEELS):
                 if packed >= MAX_WHEELS:
                     break
                 if active[slot] == 0:
                     continue
                 group = int(groups[slot])
                 k = slot % MAX_WHEELS
-                bid = (mj.B_SW if group == 0 else (mj.B_FW if group == 1 else mj.B_BW)) + k
+                bid = (mj.B_SW, mj.B_FW, mj.B_BW0, mj.B_BW1)[group] + k
                 gq = quat_mul(xquat[bid], quat_from_z_to(axle[slot]))
                 out += struct.pack("<I3f4f3f", 1, *xpos[bid], *gq,
                                    *xvel[bid][3:6])
@@ -494,9 +494,10 @@ class Session:
                 packed += 1
             out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
                                         for k in (0, 1, 2, 4, 5, 6)))
-            out += struct.pack("<3f4f3f3f", *xpos[mj.B_BOGIE],
-                               *xquat[mj.B_BOGIE], *xvel[mj.B_BOGIE][3:6],
-                               *xvel[mj.B_BOGIE][:3])
+            for side in range(2):
+                bb = mj.B_BOGIE0 + side * (MAX_WHEELS + 1)
+                out += struct.pack("<3f4f3f3f", *xpos[bb],
+                                   *xquat[bb], *xvel[bb][3:6], *xvel[bb][:3])
         else:
             xpos = self.fused["xpos"].numpy()[0]
             xquat = self.fused["xquat"].numpy()[0]
@@ -519,7 +520,7 @@ class Session:
                                    *xvel[bid][3:6])
             out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
                                         for k in (0, 1, 2, 4, 5, 6)))
-            out += struct.pack("<3f4f3f3f", *([0.0] * 13))
+            out += struct.pack("<3f4f3f3f", *([0.0] * 13)) * 2
         with open(out_path, "wb") as f:
             f.write(out)
         st = self.metrics[7].numpy()

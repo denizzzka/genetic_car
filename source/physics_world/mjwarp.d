@@ -791,10 +791,10 @@ struct MjLiveSnapshot
     Vector3f frameVel;
     Vector3f frameAngVel;
     MjWheelPose[mjMaxWheels] wheels;
-    Vector3f bogiePos;
-    Quaternionf bogieRot;
-    Vector3f bogieVel;
-    Vector3f bogieAngVel;
+    Vector3f[2] bogiePos;
+    Quaternionf[2] bogieRot;
+    Vector3f[2] bogieVel;
+    Vector3f[2] bogieAngVel;
     float farthest;
     float reachTime;
     float stall;
@@ -849,7 +849,7 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
     import std.format : format;
     server_.command("LIVE_STEP %d %.6f".format(nsteps, throttle));
     const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
-    enforce(raw.length == 420, "неверный размер снимка MJWarp live");
+    enforce(raw.length == 472, "неверный размер снимка MJWarp live");
     size_t off = 0;
 
     Vector3f readVec()
@@ -888,10 +888,13 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
         s.wheels[i].orientation = readQuat();
         s.wheels[i].velocity = readVec();
     }
-    s.bogiePos = readVec();
-    s.bogieRot = readQuat();
-    s.bogieAngVel = readVec();
-    s.bogieVel = readVec();
+    foreach (side; 0 .. 2)
+    {
+        s.bogiePos[side] = readVec();
+        s.bogieRot[side] = readQuat();
+        s.bogieAngVel[side] = readVec();
+        s.bogieVel[side] = readVec();
+    }
     const ubyte[24] m = raw[off .. off + 24];
     s.farthest = littleEndianToNative!float(m[0 .. 4]);
     s.reachTime = littleEndianToNative!float(m[4 .. 8]);

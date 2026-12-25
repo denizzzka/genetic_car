@@ -634,11 +634,11 @@ Nullable!Frame develop(const Chromosome chr)
     return Nullable!Frame(g.f);
 }
 
-/// ВРЕМЕННО: прикрепить к основателю качающуюся заднюю тележку на одном
-/// ограниченном шарнире вокруг поперечной оси X (6 колёс: 2 спереди, 4 сзади).
+/// ВРЕМЕННО: прикрепить к основателю две независимые боковые тележки
+/// (каждая со своим ограниченным шарниром вокруг поперечной оси X).
 private void attachFounderBogie(ref Frame f)
 {
-    import std.algorithm : max, canFind;
+    import std.algorithm : canFind;
     import frame.frame : Joint, Beam;
 
     size_t rightRear = size_t.max, leftRear = size_t.max;
@@ -659,11 +659,13 @@ private void attachFounderBogie(ref Frame f)
         return;
 
     const float outerX = abs(f.nodes[rightRear].pos.x);
+    const float innerX = outerX * 0.77f;
     const float rearZ = f.nodes[rightRear].pos.z;
     const float wheelR = f.anchors[0].radius;
     const float secondY = rearY + 0.85f;
+    const float rad = 0.045f;
+    const float limit = 20.0f * PI / 180.0f;
 
-    // Опорный узел рамы, ближайший к тележке по курсу.
     size_t spine = 0;
     float spineY = -float.max;
     foreach (i, n; f.nodes)
@@ -674,34 +676,29 @@ private void attachFounderBogie(ref Frame f)
             spineY = n.pos.y;
         }
 
-    const size_t pivot = f.nodes.length;
-    f.nodes ~= Node(vec3(0.0f, rearY, rearZ + 0.30f));
-    const float rad = 0.045f;
-    f.beams ~= new Beam(spine, pivot, rad);
-
-    // Обе задние оси (существующая и новая) входят в дочернее тело тележки.
-    size_t[] child = [pivot];
-    foreach (a; f.anchors)
-        if (abs(f.nodes[a.node].pos.y - rearY) < 1e-4f
-            && !child.canFind(a.node))
-            child ~= a.node;
-
-    size_t[2] axle2;
-    foreach (k, x; [outerX, -outerX])
+    // По одной балке-качалке на каждую сторону: два узла на старой оси и
+    // один новый узел на второй оси, свой шарнир в центре балки.
+    foreach (side; 0 .. 2)
     {
-        axle2[k] = cast(size_t) f.nodes.length;
-        f.nodes ~= Node(vec3(x, secondY, rearZ));
-        child ~= axle2[k];
-        f.anchors ~= Anchor(axle2[k], AnchorKind.motorWheel, wheelR);
-    }
-    f.beams ~= new Beam(axle2[0], axle2[1], rad);
-    f.beams ~= new Beam(pivot, axle2[0], rad);
-    f.beams ~= new Beam(pivot, axle2[1], rad);
-    f.beams ~= new Beam(rightRear, axle2[0], rad);
-    f.beams ~= new Beam(leftRear, axle2[1], rad);
+        const float s = side == 0 ? 1.0f : -1.0f;
+        const size_t innerOld = side == 0 ? rightRear - 1 : leftRear - 1;
+        const size_t outerOld = side == 0 ? rightRear : leftRear;
+        const size_t pivot = f.nodes.length;
+        f.nodes ~= Node(vec3(s * 0.35f, rearY, rearZ + 0.30f));
+        const size_t axle2 = f.nodes.length;
+        f.nodes ~= Node(vec3(s * outerX, secondY, rearZ));
+        f.anchors ~= Anchor(axle2, AnchorKind.motorWheel, wheelR);
 
-    const float limit = 20.0f * PI / 180.0f;
-    f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f), -limit, limit, child);
+        f.beams ~= new Beam(spine, pivot, rad);
+        f.beams ~= new Beam(pivot, innerOld, rad);
+        f.beams ~= new Beam(pivot, axle2, rad);
+        f.beams ~= new Beam(innerOld, outerOld, rad);
+        f.beams ~= new Beam(outerOld, axle2, rad);
+
+        size_t[] child = [pivot, innerOld, outerOld, axle2];
+        f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f),
+            -limit, limit, child);
+    }
 }
 
 /// Один такт роста: каждый конец сам выбирает, куда ему расти. `true`, если

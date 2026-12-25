@@ -125,9 +125,9 @@ final class MjWarpWorld : PhysWorld
     private Quaternionf frameRelRot_;
     private Vector3f steerRelPos_;
     private Quaternionf steerRelRot_;
-    private Vector3f bogieRelPos_;
-    private Quaternionf bogieRelRot_;
-    private bool bogieCaptured_;
+    private Vector3f[2] bogieRelPos_;
+    private Quaternionf[2] bogieRelRot_;
+    private bool[2] bogieCaptured_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
     void configureLive(const Frame frame, const TerrainConfig cfg)
@@ -139,7 +139,7 @@ final class MjWarpWorld : PhysWorld
         throttle_ = 1.0f;
         gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
-        bogieCaptured_ = false;
+        bogieCaptured_[] = false;
     }
 
     /// Вердикт GPU-ядра за последний шаг, без догадок на стороне D.
@@ -213,18 +213,25 @@ final class MjWarpWorld : PhysWorld
             }
         }
 
-        if (!bogieCaptured_)
+        foreach (side; 0 .. 2)
         {
+            if (bogieCaptured_[side])
+                continue;
             MjWarpBody bb;
             foreach (b; bodies_)
-                if (b.role == BodyRole.bogie) { bb = b; break; }
+                if (b.role == BodyRole.bogie && b.tag == side)
+                {
+                    bb = b;
+                    break;
+                }
             if (bb !is null)
             {
-                Quaternionf gpuBogie = s.bogieRot;
-                bogieRelPos_ = gpuBogie.conj.rotate(
-                    bb.pos_ - Vector3f(s.bogiePos.x, s.bogiePos.y, s.bogiePos.z));
-                bogieRelRot_ = gpuBogie.conj * bb.rot_;
-                bogieCaptured_ = true;
+                Quaternionf gpuBogie = s.bogieRot[side];
+                bogieRelPos_[side] = gpuBogie.conj.rotate(
+                    bb.pos_ - Vector3f(s.bogiePos[side].x,
+                        s.bogiePos[side].y, s.bogiePos[side].z));
+                bogieRelRot_[side] = gpuBogie.conj * bb.rot_;
+                bogieCaptured_[side] = true;
             }
         }
 
@@ -254,12 +261,14 @@ final class MjWarpWorld : PhysWorld
                 }
                 masterIdx++;
             }
-            else if (b.role == BodyRole.bogie && bogieCaptured_)
+            else if (b.role == BodyRole.bogie && b.tag < 2
+                && bogieCaptured_[b.tag])
             {
-                Quaternionf gb = s.bogieRot;
-                b.pos_ = Vector3f(s.bogiePos.x, s.bogiePos.y, s.bogiePos.z)
-                    + gb.rotate(bogieRelPos_);
-                b.rot_ = gb * bogieRelRot_;
+                const size_t side = b.tag;
+                Quaternionf gb = s.bogieRot[side];
+                b.pos_ = Vector3f(s.bogiePos[side].x, s.bogiePos[side].y,
+                    s.bogiePos[side].z) + gb.rotate(bogieRelPos_[side]);
+                b.rot_ = gb * bogieRelRot_[side];
             }
             else if (b.role == BodyRole.wheel && b.tag < mjMaxWheels
                 && s.wheels[b.tag].active)
@@ -403,7 +412,7 @@ final class MjWarpWorld : PhysWorld
         throttle_ = 1.0f;
         gridCenter_ = Vector3f(0.0f, 0.0f, 0.0f);
         relCaptured_ = false;
-        bogieCaptured_ = false;
+        bogieCaptured_[] = false;
     }
 
     void dispose()
