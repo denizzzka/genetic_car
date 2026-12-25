@@ -635,8 +635,10 @@ Nullable!Frame develop(const Chromosome chr)
 }
 
 /// ВРЕМЕННО: прикрепить к основателю две независимые боковые тележки
-/// (каждая со своим ограниченным шарниром вокруг поперечной оси X).
-/// Ведущая только первая задняя ось, вторая ось и передние колёса пассивны.
+/// (вид слева: прямая балка между центрами двух колёс, шарнир по центру,
+/// подкос от рамы). Балка смещена внутрь колеи, к ступицам - соосные
+/// полуоси, чтобы ничего не проходило сквозь покрышку.
+/// Ведущая только первая задняя ось.
 private void attachFounderBogie(ref Frame f)
 {
     import std.algorithm : canFind;
@@ -660,46 +662,45 @@ private void attachFounderBogie(ref Frame f)
         return;
 
     const float outerX = abs(f.nodes[rightRear].pos.x);
-    const float innerX = outerX * 0.77f;
+    const float leverX = 0.45f;
     const float rearZ = f.nodes[rightRear].pos.z;
     const float wheelR = f.anchors[0].radius;
     const float secondY = rearY + 0.85f;
+    const float midY = 0.5f * (rearY + secondY);
     const float rad = 0.045f;
     const float limit = 20.0f * PI / 180.0f;
 
-    size_t spine = 0;
-    float spineY = -float.max;
-    foreach (i, n; f.nodes)
-        if (abs(n.pos.x) < 0.05f && n.pos.y > -1.0f && n.pos.y < rearY
-            && n.pos.y > spineY)
-        {
-            spine = i;
-            spineY = n.pos.y;
-        }
-
-    // Балки идут Inside полосы покрышки (|x| <= innerX), к колесу подвод
-    // только соосной поперечиной через его собственный узел.
     foreach (side; 0 .. 2)
     {
         const float s = side == 0 ? 1.0f : -1.0f;
-        const size_t innerOld = side == 0 ? rightRear - 1 : leftRear - 1;
         const size_t outerOld = side == 0 ? rightRear : leftRear;
+        // Узел рамы над передним концом тележки (подкос сверху-сзади).
+        size_t spine = 0;
+        float bestD = float.max;
+        foreach (i, n; f.nodes)
+            if (abs(n.pos.x - s * 0.35f) < 0.05f && n.pos.y < rearY)
+            {
+                const float d = abs(n.pos.y - rearY);
+                if (d < bestD) { spine = i; bestD = d; }
+            }
+
+        const size_t leverFront = f.nodes.length;
+        f.nodes ~= Node(vec3(s * leverX, rearY, rearZ));
         const size_t pivot = f.nodes.length;
-        f.nodes ~= Node(vec3(s * 0.35f, 0.5f * (rearY + secondY), rearZ + 0.30f));
-        const size_t innerNew = f.nodes.length;
-        f.nodes ~= Node(vec3(s * innerX, secondY, rearZ));
+        f.nodes ~= Node(vec3(s * leverX, midY, rearZ));
+        const size_t leverRear = f.nodes.length;
+        f.nodes ~= Node(vec3(s * leverX, secondY, rearZ));
         const size_t axle2 = f.nodes.length;
         f.nodes ~= Node(vec3(s * outerX, secondY, rearZ));
         f.anchors ~= Anchor(axle2, AnchorKind.wheel, wheelR);
 
         f.beams ~= new Beam(spine, pivot, rad);
-        f.beams ~= new Beam(pivot, innerOld, rad);
-        f.beams ~= new Beam(pivot, innerNew, rad);
-        f.beams ~= new Beam(innerOld, innerNew, rad);
-        f.beams ~= new Beam(innerOld, outerOld, rad);
-        f.beams ~= new Beam(innerNew, axle2, rad);
+        f.beams ~= new Beam(leverFront, pivot, rad);
+        f.beams ~= new Beam(pivot, leverRear, rad);
+        f.beams ~= new Beam(leverFront, outerOld, rad);
+        f.beams ~= new Beam(leverRear, axle2, rad);
 
-        size_t[] child = [pivot, innerOld, outerOld, innerNew, axle2];
+        size_t[] child = [leverFront, pivot, leverRear, outerOld, axle2];
         f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f),
             -limit, limit, child);
     }

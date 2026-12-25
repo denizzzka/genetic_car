@@ -896,6 +896,7 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
         s.bogieVel[side] = readVec();
     }
     const ubyte[24] m = raw[off .. off + 24];
+    off += 24;
     s.farthest = littleEndianToNative!float(m[0 .. 4]);
     s.reachTime = littleEndianToNative!float(m[4 .. 8]);
     s.stall = littleEndianToNative!float(m[8 .. 12]);

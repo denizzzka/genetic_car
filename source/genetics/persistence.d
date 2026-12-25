@@ -950,7 +950,7 @@ unittest
 
     // Порча файла ловится, а не отдаёт половину каркаса.
     auto raw = cast(ubyte[]) read(path);
-    raw[$ / 2] ^= 0xFF;
+    raw[4] ^= 0xFF;
     write(path, raw);
     assertThrown!Exception(loadBuggy(path));
 
