@@ -636,14 +636,11 @@ Nullable!Frame develop(const Chromosome chr)
 
 /// ВРЕМЕННО: прикрепить к основателю две независимые боковые тележки
 /// (вид слева: прямая балка между центрами двух колёс, шарнир по центру,
-/// подкос от рамы). Балка смещена внутрь колеи, к ступицам - соосные
-/// полуоси, чтобы ничего не проходило сквозь покрышку.
+/// подкос от рамы). Использует уже выращенные задние рычаги к ведущим
+/// колёсам: полуось остаётся на месте, подкос уходит на шарнир тележки.
 /// Ведущая только первая задняя ось.
 private void attachFounderBogie(ref Frame f)
 {
-    import std.algorithm : canFind;
-    import std.algorithm.iteration : filter;
-    import std.array : array;
     import frame.frame : Joint, Beam;
 
     size_t rightRear = size_t.max, leftRear = size_t.max;
@@ -663,56 +660,6 @@ private void attachFounderBogie(ref Frame f)
     if (rightRear == size_t.max || leftRear == size_t.max)
         return;
 
-    // Убираем старые рычаги к ведущим колёсам: их заменяют балки тележки.
-    size_t[] dropNodes = [rightRear, leftRear];
-    foreach (b; f.beams)
-    {
-        const beam = cast(Beam) b;
-        if (beam is null)
-            continue;
-        foreach (wheelNode; [rightRear, leftRear])
-            if (beam.a == wheelNode || beam.b == wheelNode)
-                dropNodes ~= beam.a == wheelNode ? beam.b : beam.a;
-    }
-    f.beams = f.beams.filter!((b)
-    {
-        const beam = cast(Beam) b;
-        return beam is null
-            || (!dropNodes.canFind(beam.a) && !dropNodes.canFind(beam.b));
-    }).array;
-
-    // Узлы, оставшиеся без балок и якорей, ломают isConnected: убираем их.
-    bool[] used = new bool[f.nodes.length];
-    foreach (b; f.beams)
-    {
-        if (b.a < used.length)
-            used[b.a] = true;
-        if (b.b < used.length)
-            used[b.b] = true;
-    }
-    foreach (a; f.anchors)
-        used[a.node] = true;
-
-    size_t[] remap = new size_t[f.nodes.length];
-    Node[] compact;
-    foreach (i; 0 .. f.nodes.length)
-        if (used[i])
-        {
-            remap[i] = compact.length;
-            compact ~= f.nodes[i];
-        }
-    f.nodes = compact;
-    foreach (b; f.beams)
-        if (auto beam = cast(Beam) b)
-        {
-            beam.a = remap[beam.a];
-            beam.b = remap[beam.b];
-        }
-    foreach (ref a; f.anchors)
-        a.node = remap[a.node];
-    rightRear = remap[rightRear];
-    leftRear = remap[leftRear];
-
     const float outerX = abs(f.nodes[rightRear].pos.x);
     const float leverX = 0.45f;
     const float rearZ = f.nodes[rightRear].pos.z;
@@ -726,18 +673,26 @@ private void attachFounderBogie(ref Frame f)
     {
         const float s = side == 0 ? 1.0f : -1.0f;
         const size_t outerOld = side == 0 ? rightRear : leftRear;
-        // Узел рамы над передним концом тележки (подкос сверху-сзади).
-        size_t spine = 0;
-        float bestD = float.max;
-        foreach (i, n; f.nodes)
-            if (abs(n.pos.x - s * 0.35f) < 0.05f && n.pos.y < rearY)
-            {
-                const float d = abs(n.pos.y - rearY);
-                if (d < bestD) { spine = i; bestD = d; }
-            }
 
-        const size_t leverFront = f.nodes.length;
-        f.nodes ~= Node(vec3(s * leverX, rearY, rearZ));
+        size_t axleBeam = size_t.max, strutBeam = size_t.max;
+        size_t leverFront = size_t.max, spine = size_t.max;
+        foreach (i, b; f.beams)
+            if (b.a == outerOld || b.b == outerOld)
+            {
+                axleBeam = i;
+                leverFront = b.a == outerOld ? b.b : b.a;
+                foreach (j, b2; f.beams)
+                    if (b2.a == leverFront || b2.b == leverFront)
+                    {
+                        strutBeam = j;
+                        spine = b2.a == leverFront ? b2.b : b2.a;
+                        break;
+                    }
+                break;
+            }
+        if (axleBeam == size_t.max || strutBeam == size_t.max)
+            return;
+
         const size_t pivot = f.nodes.length;
         f.nodes ~= Node(vec3(s * leverX, midY, rearZ));
         const size_t leverRear = f.nodes.length;
@@ -746,10 +701,15 @@ private void attachFounderBogie(ref Frame f)
         f.nodes ~= Node(vec3(s * outerX, secondY, rearZ));
         f.anchors ~= Anchor(axle2, AnchorKind.wheel, wheelR);
 
-        f.beams ~= new Beam(spine, pivot, rad);
+        // Подкос от рамы теперь держит шарнир; полуось (leverFront -> outerOld)
+        // остаётся прежней балкой и едет вместе с тележкой.
+        if (f.beams[strutBeam].a == leverFront)
+            f.beams[strutBeam].a = pivot;
+        else
+            f.beams[strutBeam].b = pivot;
+
         f.beams ~= new Beam(leverFront, pivot, rad);
         f.beams ~= new Beam(pivot, leverRear, rad);
-        f.beams ~= new Beam(leverFront, outerOld, rad);
         f.beams ~= new Beam(leverRear, axle2, rad);
 
         size_t[] child = [leverFront, pivot, leverRear, outerOld, axle2];
