@@ -888,6 +888,8 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
         s.wheels[i].orientation = readQuat();
         s.wheels[i].velocity = readVec();
     }
+    const ubyte[24] m = raw[off .. off + 24];
+    off += 24;
     foreach (side; 0 .. 2)
     {
         s.bogiePos[side] = readVec();
@@ -895,8 +897,6 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
         s.bogieAngVel[side] = readVec();
         s.bogieVel[side] = readVec();
     }
-    const ubyte[24] m = raw[off .. off + 24];
-    off += 24;
     s.farthest = littleEndianToNative!float(m[0 .. 4]);
     s.reachTime = littleEndianToNative!float(m[4 .. 8]);
     s.stall = littleEndianToNative!float(m[8 .. 12]);

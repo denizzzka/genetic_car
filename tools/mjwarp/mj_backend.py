@@ -548,6 +548,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
                 dof_damping[w, jd] = 1e6
 
         bb = [0, 0]
+        sb = 0
         for bi, (cx, cy, cz, dx, dy, dz, rad, hl) in enumerate(world["beams"]):
             if rad < 1e-3:
                 continue
@@ -555,7 +556,6 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             b_idx = int(world["beam_nodes"][bi][1]) if "beam_nodes" in world else -1
             owner_bogie = next((s for s, ch in enumerate(children)
                                 if a_idx in ch and b_idx in ch), -1)
-            sb = 0
             if owner_bogie >= 0 and bb[owner_bogie] < MAX_STEER_BEAMS:
                 k = bb[owner_bogie]
                 bb[owner_bogie] += 1
