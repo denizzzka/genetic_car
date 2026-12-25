@@ -642,6 +642,8 @@ Nullable!Frame develop(const Chromosome chr)
 private void attachFounderBogie(ref Frame f)
 {
     import std.algorithm : canFind;
+    import std.algorithm.iteration : filter;
+    import std.array : array;
     import frame.frame : Joint, Beam;
 
     size_t rightRear = size_t.max, leftRear = size_t.max;
@@ -660,6 +662,56 @@ private void attachFounderBogie(ref Frame f)
     }
     if (rightRear == size_t.max || leftRear == size_t.max)
         return;
+
+    // Убираем старые рычаги к ведущим колёсам: их заменяют балки тележки.
+    size_t[] dropNodes = [rightRear, leftRear];
+    foreach (b; f.beams)
+    {
+        const beam = cast(Beam) b;
+        if (beam is null)
+            continue;
+        foreach (wheelNode; [rightRear, leftRear])
+            if (beam.a == wheelNode || beam.b == wheelNode)
+                dropNodes ~= beam.a == wheelNode ? beam.b : beam.a;
+    }
+    f.beams = f.beams.filter!((b)
+    {
+        const beam = cast(Beam) b;
+        return beam is null
+            || (!dropNodes.canFind(beam.a) && !dropNodes.canFind(beam.b));
+    }).array;
+
+    // Узлы, оставшиеся без балок и якорей, ломают isConnected: убираем их.
+    bool[] used = new bool[f.nodes.length];
+    foreach (b; f.beams)
+    {
+        if (b.a < used.length)
+            used[b.a] = true;
+        if (b.b < used.length)
+            used[b.b] = true;
+    }
+    foreach (a; f.anchors)
+        used[a.node] = true;
+
+    size_t[] remap = new size_t[f.nodes.length];
+    Node[] compact;
+    foreach (i; 0 .. f.nodes.length)
+        if (used[i])
+        {
+            remap[i] = compact.length;
+            compact ~= f.nodes[i];
+        }
+    f.nodes = compact;
+    foreach (b; f.beams)
+        if (auto beam = cast(Beam) b)
+        {
+            beam.a = remap[beam.a];
+            beam.b = remap[beam.b];
+        }
+    foreach (ref a; f.anchors)
+        a.node = remap[a.node];
+    rightRear = remap[rightRear];
+    leftRear = remap[leftRear];
 
     const float outerX = abs(f.nodes[rightRear].pos.x);
     const float leverX = 0.45f;
