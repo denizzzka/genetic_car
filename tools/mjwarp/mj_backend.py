@@ -84,7 +84,7 @@ PARAM_TYPES = {
     "p_beam_c": wp.vec3, "p_beam_dir": wp.vec3,
     "p_beam_half": wp.float32, "p_beam_rad": wp.float32,
     "p_beam_body": wp.int32, "p_wheel_group": wp.int32,
-    "p_axle": wp.vec3,
+    "p_axle": wp.vec3, "p_anchor_slot": wp.int32,
 }
 
 
@@ -487,6 +487,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     p_beam_body[:, MAX_BEAMS + 2 * MAX_STEER_BEAMS:] = B_BOGIE1
     p_wheel_group = np.zeros((nworld, N_WHEELS), dtype=np.int32)
     p_axle = np.zeros((nworld, N_WHEELS, 3), dtype=np.float32)
+    p_anchor_slot = np.zeros((nworld, MAX_WHEELS), dtype=np.int32)
 
     for w, world in enumerate(worlds):
         place = np.array(world["place"], dtype=np.float32)
@@ -606,6 +607,8 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
                 continue
             used[group].add(i)
             slot = group * MAX_WHEELS + k
+            if i < MAX_WHEELS:
+                p_anchor_slot[w, i] = slot
             p_active[w, slot] = 1
             p_axial[w, slot] = axial
             p_radius[w, slot] = r
@@ -684,6 +687,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
         p_beam_c=p_beam_c, p_beam_dir=p_beam_dir, p_beam_half=p_beam_half,
         p_beam_rad=p_beam_rad, p_beam_body=p_beam_body,
         p_wheel_group=p_wheel_group, p_axle=p_axle,
+        p_anchor_slot=p_anchor_slot,
     )
     out = {}
     for key, arr in numpy_params.items():

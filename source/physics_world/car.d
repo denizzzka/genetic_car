@@ -1961,6 +1961,12 @@ version (unittest)
                     pivotParentLocal = steerBuildQuat.conj.rotate(
                         nodePos - steer.worldPosition);
                 }
+                foreach (side, j; frame.joints[0 .. min(2, frame.joints.length)])
+                    if (bogie[side] !is null && j.childNodes.canFind(a.node))
+                    {
+                        parent = bogie[side];
+                        pivotParentLocal = nodePos - bogie[side].worldPosition;
+                    }
                 world.newAxleJoint(wheel, parent, pivotParentLocal);
             }
 

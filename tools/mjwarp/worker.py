@@ -476,11 +476,11 @@ class Session:
             out += struct.pack("<3f4f", *xpos[mj.B_STEER], *xquat[mj.B_STEER])
             out += struct.pack("<3f", *xvel[mj.B_FRAME][3:6])
             out += struct.pack("<3f", *xvel[mj.B_FRAME][:3])
-            packed = 0
-            for slot in range(4 * MAX_WHEELS):
-                if packed >= MAX_WHEELS:
-                    break
-                if active[slot] == 0:
+            slots = self.params["p_anchor_slot"].numpy()[0]
+            for i in range(MAX_WHEELS):
+                slot = int(slots[i])
+                if slot < 0 or active[slot] == 0:
+                    out += struct.pack("<I3f4f3f", 0, *([0.0] * 10))
                     continue
                 group = int(groups[slot])
                 k = slot % MAX_WHEELS
@@ -488,10 +488,6 @@ class Session:
                 gq = quat_mul(xquat[bid], quat_from_z_to(axle[slot]))
                 out += struct.pack("<I3f4f3f", 1, *xpos[bid], *gq,
                                    *xvel[bid][3:6])
-                packed += 1
-            while packed < MAX_WHEELS:
-                out += struct.pack("<I3f4f3f", 0, *([0.0] * 10))
-                packed += 1
             out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
                                         for k in (0, 1, 2, 4, 5, 6)))
             for side in range(2):
