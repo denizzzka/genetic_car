@@ -636,6 +636,7 @@ Nullable!Frame develop(const Chromosome chr)
 
 /// ВРЕМЕННО: прикрепить к основателю две независимые боковые тележки
 /// (каждая со своим ограниченным шарниром вокруг поперечной оси X).
+/// Ведущая только первая задняя ось, вторая ось и передние колёса пассивны.
 private void attachFounderBogie(ref Frame f)
 {
     import std.algorithm : canFind;
@@ -676,26 +677,29 @@ private void attachFounderBogie(ref Frame f)
             spineY = n.pos.y;
         }
 
-    // По одной балке-качалке на каждую сторону: два узла на старой оси и
-    // один новый узел на второй оси, свой шарнир в центре балки.
+    // Балки идут Inside полосы покрышки (|x| <= innerX), к колесу подвод
+    // только соосной поперечиной через его собственный узел.
     foreach (side; 0 .. 2)
     {
         const float s = side == 0 ? 1.0f : -1.0f;
         const size_t innerOld = side == 0 ? rightRear - 1 : leftRear - 1;
         const size_t outerOld = side == 0 ? rightRear : leftRear;
         const size_t pivot = f.nodes.length;
-        f.nodes ~= Node(vec3(s * 0.35f, rearY, rearZ + 0.30f));
+        f.nodes ~= Node(vec3(s * 0.35f, 0.5f * (rearY + secondY), rearZ + 0.30f));
+        const size_t innerNew = f.nodes.length;
+        f.nodes ~= Node(vec3(s * innerX, secondY, rearZ));
         const size_t axle2 = f.nodes.length;
         f.nodes ~= Node(vec3(s * outerX, secondY, rearZ));
-        f.anchors ~= Anchor(axle2, AnchorKind.motorWheel, wheelR);
+        f.anchors ~= Anchor(axle2, AnchorKind.wheel, wheelR);
 
         f.beams ~= new Beam(spine, pivot, rad);
         f.beams ~= new Beam(pivot, innerOld, rad);
-        f.beams ~= new Beam(pivot, axle2, rad);
+        f.beams ~= new Beam(pivot, innerNew, rad);
+        f.beams ~= new Beam(innerOld, innerNew, rad);
         f.beams ~= new Beam(innerOld, outerOld, rad);
-        f.beams ~= new Beam(outerOld, axle2, rad);
+        f.beams ~= new Beam(innerNew, axle2, rad);
 
-        size_t[] child = [pivot, innerOld, outerOld, axle2];
+        size_t[] child = [pivot, innerOld, outerOld, innerNew, axle2];
         f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f),
             -limit, limit, child);
     }
@@ -1023,9 +1027,8 @@ unittest
         else
             ++passive;
     assert(motor >= 1, "без ведущего колеса машина не едет");
-    assert(passive == 2, "ровно два пассивных колеса на концах вилки");
+    assert(passive == 4, "два передних и две задних пассивных оси");
     assert(f.motorPower == founder.motorPower, "сила мотора — из гена");
-    import std.stdio : writeln;
     assert(buggyFitness(f) > 0.0f, "основатель обязан быть жизнеспособен");
 
     // Симметрия по X: каждый узел имеет зеркальный относительно срединной
