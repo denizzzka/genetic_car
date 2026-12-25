@@ -480,8 +480,6 @@ def fused_step(
         thr = throttle_arr[w]
         thr = thr * launch if thr > 0.0 else thr
         ground_speed = wp.abs(vcom.y)
-        allowed_surface = wp.max(ground_speed * (1.0 + WHEEL_SLIP_RATIO),
-                                 WHEEL_LAUNCH_SURFACE_SPEED)
 
         for i in range(MAX_WHEELS):
             if p_active[w, i] == 0:
@@ -558,6 +556,8 @@ def fused_step(
                     drive = wp.sign(drive) * cap
                 t += drive
                 energy += wp.abs(drive * spin) * hdt
+            allowed_surface = wp.max(ground_speed * (1.0 + WHEEL_SLIP_RATIO),
+                                     WHEEL_LAUNCH_SURFACE_SPEED if wheel_motor[w, i] == 1 else 0.0)
             excess = wp.abs(spin) - allowed_surface / r
             if excess > 0.0:
                 gain = wp.min(WHEEL_SPIN_GAIN,

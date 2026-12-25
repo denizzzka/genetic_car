@@ -369,8 +369,6 @@ def build_kernel():
         thr = live_throttle[w]
         throttle = thr * launch if thr > 0.0 else thr
         ground_speed = wp.abs(qvel[w, 1])
-        allowed_surface = wp.max(ground_speed * (1.0 + W.WHEEL_SLIP_RATIO),
-                                 W.WHEEL_LAUNCH_SURFACE_SPEED)
         for i in range(N_WHEELS):
             if p_active[w, i] == 0:
                 continue
@@ -386,6 +384,8 @@ def build_kernel():
                 return
             spin = qvel[w, dof]
             r = p_radius[w, i]
+            allowed_surface = wp.max(ground_speed * (1.0 + W.WHEEL_SLIP_RATIO),
+                                     W.WHEEL_LAUNCH_SURFACE_SPEED if p_motor[w, i] == 1 else 0.0)
             I = p_axial[w, i]
             tq = float(0.0)
             if p_motor[w, i] == 1 and p_can_drive[w] != 0:

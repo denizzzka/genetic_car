@@ -705,7 +705,9 @@ final class BuggyPhysics
                 const float groundSpeed = abs(alongCourse(w.velocity));
                 const float allowedSurface = max(
                     groundSpeed * (1.0f + wheelSlipRatio),
-                    wheelLaunchSurfaceSpeed);
+                    i < fr.anchors.length
+                    && fr.anchors[i].kind == AnchorKind.motorWheel
+                        ? wheelLaunchSurfaceSpeed : 0.0f);
                 const float excess = abs(spin) - allowedSurface / r;
                 if (excess > 0.0f)
                 {
