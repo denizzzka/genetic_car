@@ -511,6 +511,10 @@ def build_kernel():
                              wp.cos(yaw_target - yaw_heading))
             desired = wp.clamp(W.STEER_GAIN * alpha,
                                -W.STEER_LIMIT_RAD, W.STEER_LIMIT_RAD)
+            if w == 0 and int(m_step[w]) <= 30:
+                wp.printf("CTL st=%d focus=(%.2f,%.2f) tgt=(%.2f,%.2f) hd=%.3f alpha=%.3f des=%.3f q=%.4f v=%.3f\n",
+                          m_step[w], focus.x, focus.y, target.x, target.y,
+                          yaw_heading, alpha, desired, qpos[w, Q_STEER], qvel[w, D_STEER])
             yaw = qpos[w, Q_STEER]
             inertia = 19.3
             amax = 300.0 / inertia
@@ -543,6 +547,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     jnt_pos = np.zeros((nworld, njnt, 3), dtype=np.float32)
     jnt_axis = np.tile(mjm.jnt_axis, (nworld, 1, 1)).astype(np.float32)
     jnt_range = np.tile(mjm.jnt_range, (nworld, 1, 1)).astype(np.float32)
+    jnt_range[:, J_STEER] = (-W.STEER_LIMIT_RAD, W.STEER_LIMIT_RAD)
     dof_damping = np.zeros((nworld, nv), dtype=np.float32)
     geom_pos = np.zeros((nworld, ngeom, 3), dtype=np.float32)
     geom_quat = np.zeros((nworld, ngeom, 4), dtype=np.float32)
@@ -724,6 +729,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             p_wheel_group[w, slot] = group
             bid = wheel_body(group, k)
             jid = wheel_joint(group, k)
+            did = wheel_dof(group, k)
             g = (G_SW if group == 0 else G_FW if group == 1
                  else G_JOINT_W[group - 2]) + k
             parent = (pivot if group == 0 else place if group == 1
@@ -741,7 +747,7 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             body_inertia[w, bid] = (perp, perp, axial)
             jnt_pos[w, jid] = (0, 0, 0)
             jnt_axis[w, jid] = ax
-            dof_damping[w, jid] = W.TIRE_ROLL_DAMPING
+            dof_damping[w, did] = W.TIRE_ROLL_DAMPING
             geom_size[w, g] = (r, width * 0.5, r)
 
         groups_info = [(1, B_FW, J_FW, D_FW, G_FW),
