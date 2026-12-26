@@ -522,7 +522,8 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             jnt_axis[w, J_STEER] = (0, 0, 1)
             dof_damping[w, D_STEER] = 100.0
 
-        joints = world.get("joints", [])[:2]
+        joints = [j for j in world.get("joints", [])[:2]
+                  if j["max_angle"] - j["min_angle"] > 1e-6]
         children = [set(j["child"]) for j in joints]
         bogie_pos = [np.array(j["pivot_pos"], dtype=np.float32) for j in joints]
         while len(bogie_pos) < 2:

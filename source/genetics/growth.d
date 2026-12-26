@@ -12,8 +12,8 @@ import dlib.math.vector : distance, dot, vec3;
 import dlib.math.utils : clamp;
 import core.sync.mutex;
 
-import frame.frame : Anchor, AnchorKind, Beam, Frame, Node, forward, up,
-    alongCourse, right;
+import frame.frame : Anchor, AnchorKind, Beam, Frame, Joint, Node, forward, up,
+    alongCourse, mobileJoints, right;
 import physics_world.physics : beamHitsTyre, wheelWidth;
 import physics_world.wheel : defaultWheelRadius, wheelAxle;
 
@@ -627,6 +627,7 @@ Nullable!Frame develop(const Chromosome chr)
     // станут эволюционирующим геном грамматики.
     if (alleles(chr) == alleles(Chromosome.init))
         attachFounderBogie(g.f);
+    g.f.joints = mobileJoints(g.f.joints);
 
     // Машина без колёс не едет: null — сигнал отбору, что хромосома мертва.
     if (g.f.anchors.length < 2)

@@ -18,8 +18,8 @@ import dlib.core.ownership;
 // frame.frame импортируется поимённо.
 import frame.frame : origin, frameUp = up, frameForward = forward,
     frameRight = right, frameBackward = backward,
-    Frame, Node, Beam, Anchor, AnchorKind, BeamKind,
-    asBeam, isConnected, initialMotorPower,
+    Frame, Node, Beam, Anchor, AnchorKind, BeamKind, Joint,
+    asBeam, isConnected, isRigidJoint, initialMotorPower,
     heightOf, alongCourse, acrossCourse, courseYaw;
 import physics_world.engine;
 import physics_world.physics;
@@ -1601,8 +1601,11 @@ version (unittest)
         }
 
         // ВРЕМЕННО: тестовые боковые тележки на ограниченных шарнирах.
-        foreach (side, j; frame.joints[0 .. min(2, frame.joints.length)])
+        size_t side;
+        foreach (j; frame.joints[0 .. min(2, frame.joints.length)])
         {
+            if (isRigidJoint(j))
+                continue;
             const vec3 pivot = frame.nodes[j.pivot].pos;
             auto body = world.createBody(BodyRole.bogie, BodyMotion.dynamicBody,
                 world.boxShape(Vector3f(0.05f, 0.05f, 0.05f)), 0.3f);
@@ -1625,6 +1628,7 @@ version (unittest)
             }
             world.newRevoluteJoint(master, body, pivot, j.axis,
                 j.minAngle, j.maxAngle);
+            ++side;
         }
 
         // Локальные преобразования балок: владелец - рама, рычаг или тележка.

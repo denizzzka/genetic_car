@@ -52,6 +52,7 @@ struct Node
 
 /// Ограниченный шарнир между рамой и дочерним телом (тележкой).
 /// Ось задаёт плоскость вращения, углы - пределы в радианах.
+/// Встроенная торсионная пружина и демпфер - лишь слабая центрирующая помощь.
 struct Joint
 {
     size_t pivot;
@@ -59,6 +60,28 @@ struct Joint
     float minAngle;
     float maxAngle;
     size_t[] childNodes;
+}
+
+/// Нулевой диапазон углов - сварка: отдельное тело и шарнир не нужны.
+bool isRigidJoint(const Joint j) @property
+{
+    return j.maxAngle - j.minAngle <= 1e-6f;
+}
+
+/// Только шарниры с ненулевым ходом; жёсткие соединения остаются на раме.
+Joint[] mobileJoints(Joint[] joints)
+{
+    import std.algorithm.iteration : filter;
+    import std.array : array;
+    return joints.filter!(j => !isRigidJoint(j)).array;
+}
+
+/// То же для константного каркаса.
+const(Joint)[] mobileJoints(const(Joint)[] joints)
+{
+    import std.algorithm.iteration : filter;
+    import std.array : array;
+    return joints.filter!(j => !isRigidJoint(j)).array;
 }
 
 /// Якорь (колесо), прикреплённый к узлу по индексу.
@@ -314,4 +337,10 @@ unittest
     assert(isConnected(j));
     assert(j.totalBeamLength == 0.0f);
     assert(j.beamDirectionAt(0) == vec3(0.0f, 1.0f, 0.0f));
+
+    Joint weld = Joint(0, right, 0.0f, 0.0f, [1]);
+    Joint hinge = Joint(0, right, -0.35f, 0.35f, [1]);
+    assert(isRigidJoint(weld));
+    assert(!isRigidJoint(hinge));
+    assert(mobileJoints([weld, hinge]) == [hinge]);
 }

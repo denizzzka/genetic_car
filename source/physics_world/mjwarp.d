@@ -21,7 +21,7 @@ import dlib.math.quaternion;
 
 import frame.frame : Frame, Node, Beam, Anchor, AnchorKind, asBeam,
     origin, frameUp = up, frameForward = forward, frameRight = right,
-    heightOf;
+    heightOf, mobileJoints;
 import frame.cockpit : cockpitMass, cockpitInertia;
 import physics_world.car : Buggy, canDrive;
 import physics_world.physics : wheelRadius, wheelInnerRadius, wheelWidth,
@@ -299,8 +299,9 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
             putU32(b, motor);
             putU32(b, active);
         }
-        putU32(b, cast(uint) f.joints.length);
-        foreach (j; f.joints)
+        const mobile = f.joints.mobileJoints;
+        putU32(b, cast(uint) mobile.length);
+        foreach (j; mobile)
         {
             putU32(b, cast(uint) j.pivot);
             putVec3(b, j.pivot < f.nodes.length

@@ -148,6 +148,9 @@ enum SegmentGenes[] founderSegments = [
 enum float[speciesGeneCount] speciesLo = [0.02f, 0.10f, -200.0f, 0.00001f, 0.01f, 0.00001f];
 enum float[speciesGeneCount] speciesHi = [0.08f, 0.40f, 200.0f, 0.5f, 1.0f, 0.5f];
 
+// Границы будущих генов пружины и демпфера шарнира держать малыми:
+// встроенная упругость шарнира - только слабая центрирующая помощь.
+
 /// Границы генов фазы — тоже свойства вида, а не гены: выход за границу
 /// означает «не такая машина», а не другой организм.
 enum float[segmentGeneCount] segmentLo = [
