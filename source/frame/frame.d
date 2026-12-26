@@ -51,7 +51,7 @@ struct Node
 }
 
 /// Тип соединения: шар (3 вращательные свободы) или осевой шарнир (1).
-enum JointType { ball, hinge }
+enum JointType { hinge, ball }
 
 /// Шарнир между рамой и дочерним телом (тележкой).
 /// У `ball` ось, углы, пружина и демпфер не используются.
@@ -363,6 +363,8 @@ unittest
     assert(j.totalBeamLength == 0.0f);
     assert(j.beamDirectionAt(0) == vec3(0.0f, 1.0f, 0.0f));
 
+    // Порядок типов совпадает с полем type в пакете MJWarp.
+    assert(JointType.hinge == 0 && JointType.ball == 1);
     Joint weld = Joint(JointType.hinge, 0, right, 0.0f, 0.0f, 0.0f, 0.0f, [1]);
     Joint hinge = Joint(JointType.hinge, 0, right, -0.35f, 0.35f, 0.0f, 0.0f, [1]);
     Joint ball = Joint(JointType.ball, 0, right, 0.0f, 0.0f, 0.0f, 0.0f, [1]);
