@@ -312,7 +312,8 @@ private final class RevoluteJoint : PhysJoint, JoltJoint
     private JPH_HingeConstraint* constraint_;
 
     this(PhysBody a, PhysBody b, const vec3 pivotCar, const vec3 axisCar,
-        float minAngle, float maxAngle)
+        float minAngle, float maxAngle, float stiffness, float damping,
+        bool limited)
     {
         auto ja = cast(JoltPhysBody) a;
         auto jb = cast(JoltPhysBody) b;
@@ -334,16 +335,66 @@ private final class RevoluteJoint : PhysJoint, JoltJoint
         st.hingeAxis2 = st.hingeAxis1;
         st.normalAxis1 = ja.world_.toEngineDir(normal);
         st.normalAxis2 = st.normalAxis1;
-        st.limitsMin = minAngle;
-        st.limitsMax = maxAngle;
+        if (limited)
+        {
+            st.limitsMin = minAngle;
+            st.limitsMax = maxAngle;
+        }
+        else
+        {
+            st.limitsMin = -float.max;
+            st.limitsMax = float.max;
+        }
         st.maxFrictionTorque = 0.0f;
-        st.motorSettings.springSettings.mode = JPH_SpringMode.FrequencyAndDamping;
-        st.motorSettings.springSettings.frequencyOrStiffness = 0.0f;
-        st.motorSettings.springSettings.damping = 0.0f;
-        st.motorSettings.minTorqueLimit = 0.0f;
-        st.motorSettings.maxTorqueLimit = 0.0f;
+        const bool springy = stiffness > 0.0f || damping > 0.0f;
+        st.motorSettings.springSettings.mode =
+            JPH_SpringMode.StiffnessAndDamping;
+        st.motorSettings.springSettings.frequencyOrStiffness =
+            springy ? max(stiffness, 1e-4f) : 0.0f;
+        st.motorSettings.springSettings.damping = damping;
+        const float torqueCap = springy
+            ? max(stiffness * PI + damping * 10.0f, 0.1f) : 0.0f;
+        st.motorSettings.minTorqueLimit = -torqueCap;
+        st.motorSettings.maxTorqueLimit = torqueCap;
         constraint_ = JPH_HingeConstraint_Create(&st, ja.body_, jb.body_);
         enforce(constraint_ !is null, "Jolt отверг шарнир тележки");
+        ja.world_.addConstraint(cast(JPH_Constraint*) constraint_);
+        if (springy)
+            JPH_HingeConstraint_SetMotorState(constraint_,
+                JPH_MotorState.Position);
+    }
+
+    PhysBody bodyA() @property { return physA_; }
+    PhysBody bodyB() @property { return physB_; }
+
+    void dispose()
+    {
+        if (constraint_ is null)
+            return;
+        (cast(JoltPhysBody) physA_).world_.destroyConstraint(
+            cast(JPH_Constraint*) constraint_);
+        constraint_ = null;
+    }
+}
+
+private final class BallJoint : PhysJoint, JoltJoint
+{
+    private PhysBody physA_, physB_;
+    private JPH_PointConstraint* constraint_;
+
+    this(PhysBody a, PhysBody b, const vec3 pivotCar)
+    {
+        auto ja = cast(JoltPhysBody) a;
+        auto jb = cast(JoltPhysBody) b;
+        physA_ = a;
+        physB_ = b;
+        JPH_PointConstraintSettings st;
+        JPH_PointConstraintSettings_Init(&st);
+        st.space = JPH_ConstraintSpace.WorldSpace;
+        st.point1 = ja.world_.toEnginePos(pivotCar);
+        st.point2 = st.point1;
+        constraint_ = JPH_PointConstraint_Create(&st, ja.body_, jb.body_);
+        enforce(constraint_ !is null, "Jolt отверг шаровой шарнир");
         ja.world_.addConstraint(cast(JPH_Constraint*) constraint_);
     }
 
@@ -1274,10 +1325,16 @@ override void step(double dt)
     }
 
     override void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
-        const vec3 axisCar, float minAngle, float maxAngle)
+        const vec3 axisCar, float minAngle, float maxAngle,
+        float stiffness = 0.0f, float damping = 0.0f, bool limited = true)
     {
         joints_ ~= New!RevoluteJoint(a, b, pivotCar, axisCar,
-            minAngle, maxAngle);
+            minAngle, maxAngle, stiffness, damping, limited);
+    }
+
+    override void newBallJoint(PhysBody a, PhysBody b, const vec3 pivotCar)
+    {
+        joints_ ~= New!BallJoint(a, b, pivotCar);
     }
 
     override void setInteraction(in Interaction rule)

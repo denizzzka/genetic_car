@@ -271,9 +271,14 @@ interface PhysWorld
         const vec3 pivotSteer, const vec3 pivotMaster, const vec3 armUp,
         float limit);
 
-    /// Ограниченный вращательный шарнир между двумя телами (одна плоскость).
+    /// Вращательный шарнир между двумя телами (одна плоскость).
+    /// `limited=false` означает полный оборот; пружина/демпфер слабые.
     void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
-        const vec3 axisCar, float minAngle, float maxAngle);
+        const vec3 axisCar, float minAngle, float maxAngle,
+        float stiffness = 0.0f, float damping = 0.0f, bool limited = true);
+
+    /// Шарнир-шар: три вращательные степени свободы, без пружин и упоров.
+    void newBallJoint(PhysBody a, PhysBody b, const vec3 pivotCar);
 
     void setInteraction(in Interaction rule);
 

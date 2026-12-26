@@ -15,7 +15,8 @@ import frame.frame : Frame;
 import physics_world.engine;
 import physics_world.physics : placedFrame;
 import physics_world.mjwarp : MjLiveSnapshot, mjLiveInit, mjLiveStep,
-    mjLiveSave, mjLiveRestore, mjLiveGrid, mjOutcome, mjMaxWheels;
+    mjLiveSave, mjLiveRestore, mjLiveGrid, mjOutcome, mjMaxWheels,
+    mjMaxJoints;
 import physics_world.physics : RunOutcome;
 import physics_world.terrain : TerrainConfig;
 
@@ -125,9 +126,9 @@ final class MjWarpWorld : PhysWorld
     private Quaternionf frameRelRot_;
     private Vector3f steerRelPos_;
     private Quaternionf steerRelRot_;
-    private Vector3f[2] bogieRelPos_;
-    private Quaternionf[2] bogieRelRot_;
-    private bool[2] bogieCaptured_;
+    private Vector3f[mjMaxJoints] bogieRelPos_;
+    private Quaternionf[mjMaxJoints] bogieRelRot_;
+    private bool[mjMaxJoints] bogieCaptured_;
 
     /// Каркас и рельеф задаёт вьюер при старте живого заезда.
     void configureLive(const Frame frame, const TerrainConfig cfg)
@@ -162,6 +163,9 @@ final class MjWarpWorld : PhysWorld
         import physics_world.car : Buggy;
         mjLiveInit(new Buggy(frame_), cfg_);
         initialized_ = true;
+        // Захват смещений до первого шага: иначе первая поза тележки
+        // сохраняет ошибку накопившегося поворота рамы.
+        applySnapshot(mjLiveStep(0));
     }
 
     private void applySnapshot(const MjLiveSnapshot s)
@@ -213,9 +217,9 @@ final class MjWarpWorld : PhysWorld
             }
         }
 
-        foreach (side; 0 .. 2)
+        foreach (side; 0 .. mjMaxJoints)
         {
-            if (bogieCaptured_[side])
+            if (!s.jointActive[side] || bogieCaptured_[side])
                 continue;
             MjWarpBody bb;
             foreach (b; bodies_)
@@ -226,10 +230,10 @@ final class MjWarpWorld : PhysWorld
                 }
             if (bb !is null)
             {
-                Quaternionf gpuBogie = s.bogieRot[side];
+                Quaternionf gpuBogie = s.jointRot[side];
                 bogieRelPos_[side] = gpuBogie.conj.rotate(
-                    bb.pos_ - Vector3f(s.bogiePos[side].x,
-                        s.bogiePos[side].y, s.bogiePos[side].z));
+                    bb.pos_ - Vector3f(s.jointPos[side].x,
+                        s.jointPos[side].y, s.jointPos[side].z));
                 bogieRelRot_[side] = gpuBogie.conj * bb.rot_;
                 bogieCaptured_[side] = true;
             }
@@ -261,13 +265,13 @@ final class MjWarpWorld : PhysWorld
                 }
                 masterIdx++;
             }
-            else if (b.role == BodyRole.bogie && b.tag < 2
+            else if (b.role == BodyRole.bogie && b.tag < mjMaxJoints
                 && bogieCaptured_[b.tag])
             {
                 const size_t side = b.tag;
-                Quaternionf gb = s.bogieRot[side];
-                b.pos_ = Vector3f(s.bogiePos[side].x, s.bogiePos[side].y,
-                    s.bogiePos[side].z) + gb.rotate(bogieRelPos_[side]);
+                Quaternionf gb = s.jointRot[side];
+                b.pos_ = Vector3f(s.jointPos[side].x, s.jointPos[side].y,
+                    s.jointPos[side].z) + gb.rotate(bogieRelPos_[side]);
                 b.rot_ = gb * bogieRelRot_[side];
             }
             else if (b.role == BodyRole.wheel && b.tag < mjMaxWheels
@@ -380,7 +384,12 @@ final class MjWarpWorld : PhysWorld
     }
 
     override void newRevoluteJoint(PhysBody a, PhysBody b, const vec3 pivotCar,
-        const vec3 axisCar, float minAngle, float maxAngle)
+        const vec3 axisCar, float minAngle, float maxAngle,
+        float stiffness = 0.0f, float damping = 0.0f, bool limited = true)
+    {
+    }
+
+    override void newBallJoint(PhysBody a, PhysBody b, const vec3 pivotCar)
     {
     }
 

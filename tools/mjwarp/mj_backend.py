@@ -14,7 +14,14 @@ import worker as W
 
 MAX_BEAMS = W.MAX_BEAMS
 MAX_STEER_BEAMS = W.MAX_STEER_BEAMS
-MAX_WHEELS = W.MAX_WHEELS
+MAX_ANCHORS = W.MAX_WHEELS
+GROUP_WHEELS = W.GROUP_WHEELS
+MAX_HINGE = W.MAX_HINGE
+MAX_BALL = W.MAX_BALL
+MAX_JOINTS = W.MAX_JOINTS
+N_GROUPS = 2 + MAX_JOINTS
+N_BEAMS = MAX_BEAMS + N_GROUPS * MAX_STEER_BEAMS
+N_WHEELS = N_GROUPS * GROUP_WHEELS
 DT = W.DT
 GRAVITY = W.GRAVITY
 BODY_DAMPING = W.BODY_DAMPING
@@ -25,56 +32,73 @@ HFIELD_Z_MIN = 0.01
 HFIELD_Z_MAX = 50.0
 HFIELD_Z_RANGE = HFIELD_Z_MAX - HFIELD_Z_MIN
 
-# Индексы в MuJoCo идут в порядке DFS дерева XML: вилка и её колёса,
-# затем боковые тележки и их колёса, затем колёса рамы.
+# ИндексыMuJoCo идут в порядке DFS дерева XML: вилка, слоты шарниров, колёса рамы.
 B_FRAME = 1
 B_STEER = 2
-B_SW = 3
-B_BOGIE0 = B_SW + MAX_WHEELS
-B_BW0 = B_BOGIE0 + 1
-B_BOGIE1 = B_BW0 + MAX_WHEELS
-B_BW1 = B_BOGIE1 + 1
-B_FW = B_BW1 + MAX_WHEELS
-N_BODIES = B_FW + MAX_WHEELS + 1
+B_SW = B_STEER + 1
+_cur = B_SW + GROUP_WHEELS
+B_JOINT = []
+B_JW = []
+for _s in range(MAX_JOINTS):
+    B_JOINT.append(_cur)
+    _cur += 1
+    B_JW.append(_cur)
+    _cur += GROUP_WHEELS
+B_FW = _cur
+N_BODIES = B_FW + GROUP_WHEELS + 1
 
 J_ROOT = 0
 J_STEER = 1
 J_SW = 2
-J_BOGIE0 = J_SW + MAX_WHEELS
-J_BW0 = J_BOGIE0 + 1
-J_BOGIE1 = J_BW0 + MAX_WHEELS
-J_BW1 = J_BOGIE1 + 1
-J_FW = J_BW1 + MAX_WHEELS
+_cur = J_SW + GROUP_WHEELS
+J_JOINT = []
+J_JW = []
+for _s in range(MAX_JOINTS):
+    J_JOINT.append(_cur)
+    _cur += 1
+    J_JW.append(_cur)
+    _cur += GROUP_WHEELS
+J_FW = _cur
+NJNT = J_FW + GROUP_WHEELS
 
 D_STEER = 6
 D_SW = 7
-D_BOGIE0 = D_SW + MAX_WHEELS
-D_BW0 = D_BOGIE0 + 1
-D_BOGIE1 = D_BW0 + MAX_WHEELS
-D_BW1 = D_BOGIE1 + 1
-D_FW = D_BW1 + MAX_WHEELS
-NV = D_FW + MAX_WHEELS
+_cur = D_SW + GROUP_WHEELS
+D_JOINT = []
+D_JW = []
+for _s in range(MAX_JOINTS):
+    D_JOINT.append(_cur)
+    _cur += 1 if _s < MAX_HINGE else 3
+    D_JW.append(_cur)
+    _cur += GROUP_WHEELS
+D_FW = _cur
+NV = D_FW + GROUP_WHEELS
 
 Q_STEER = 7
 Q_SW = 8
-Q_BOGIE0 = Q_SW + MAX_WHEELS
-Q_BW0 = Q_BOGIE0 + 1
-Q_BOGIE1 = Q_BW0 + MAX_WHEELS
-Q_BW1 = Q_BOGIE1 + 1
-Q_FW = Q_BW1 + MAX_WHEELS
-NQ = Q_FW + MAX_WHEELS
+_cur = Q_SW + GROUP_WHEELS
+Q_JOINT = []
+Q_JW = []
+for _s in range(MAX_JOINTS):
+    Q_JOINT.append(_cur)
+    _cur += 1 if _s < MAX_HINGE else 3
+    Q_JW.append(_cur)
+    _cur += GROUP_WHEELS
+Q_FW = _cur
+NQ = Q_FW + GROUP_WHEELS
 
 G_FB = 1
 G_SB = G_FB + MAX_BEAMS
 G_SW = G_SB + MAX_STEER_BEAMS
-G_BB0 = G_SW + MAX_WHEELS + 1
-G_BW0 = G_BB0 + MAX_STEER_BEAMS
-G_BB1 = G_BW0 + MAX_WHEELS + 1
-G_BW1 = G_BB1 + MAX_STEER_BEAMS
-G_FW = G_BW1 + MAX_WHEELS
-
-N_WHEELS = 4 * MAX_WHEELS
-N_BEAMS = MAX_BEAMS + 3 * MAX_STEER_BEAMS
+_cur = G_SW + GROUP_WHEELS
+G_JOINT_B = []
+G_JOINT_W = []
+for _s in range(MAX_JOINTS):
+    G_JOINT_B.append(_cur)
+    _cur += MAX_STEER_BEAMS
+    G_JOINT_W.append(_cur)
+    _cur += GROUP_WHEELS
+G_FW = _cur
 
 PARAM_TYPES = {
     "p_axial": wp.float32, "p_radius": wp.float32,
@@ -85,40 +109,100 @@ PARAM_TYPES = {
     "p_beam_half": wp.float32, "p_beam_rad": wp.float32,
     "p_beam_body": wp.int32, "p_wheel_group": wp.int32,
     "p_axle": wp.vec3, "p_anchor_slot": wp.int32,
+    "p_joint_active": wp.int32, "p_joint_stiffness": wp.float32,
+    "p_joint_damping": wp.float32,
 }
 
 
 @wp.func
 def wheel_body(group: int, k: int) -> int:
-    if group == 0: return B_SW + k
-    if group == 1: return B_FW + k
-    if group == 2: return B_BW0 + k
-    return B_BW1 + k
+    if group == 0: return 3 + k
+    if group == 1: return 41 + k
+    if group == 2: return 6 + k
+    if group == 3: return 9 + k
+    if group == 4: return 12 + k
+    if group == 5: return 15 + k
+    if group == 6: return 18 + k
+    if group == 7: return 21 + k
+    if group == 8: return 24 + k
+    if group == 9: return 27 + k
+    if group == 10: return 30 + k
+    if group == 11: return 33 + k
+    if group == 12: return 36 + k
+    if group == 13: return 39 + k
+    return 41 + k
 
+@wp.func
+def wheel_joint(group: int, k: int) -> int:
+    if group == 0: return 2 + k
+    if group == 1: return 40 + k
+    if group == 2: return 5 + k
+    if group == 3: return 8 + k
+    if group == 4: return 11 + k
+    if group == 5: return 14 + k
+    if group == 6: return 17 + k
+    if group == 7: return 20 + k
+    if group == 8: return 23 + k
+    if group == 9: return 26 + k
+    if group == 10: return 29 + k
+    if group == 11: return 32 + k
+    if group == 12: return 35 + k
+    if group == 13: return 38 + k
+    return 40 + k
 
 @wp.func
 def wheel_dof(group: int, k: int) -> int:
-    if group == 0: return D_SW + k
-    if group == 1: return D_FW + k
-    if group == 2: return D_BW0 + k
-    return D_BW1 + k
-
+    if group == 0: return 7 + k
+    if group == 1: return 45 + k
+    if group == 2: return 10 + k
+    if group == 3: return 13 + k
+    if group == 4: return 16 + k
+    if group == 5: return 19 + k
+    if group == 6: return 22 + k
+    if group == 7: return 25 + k
+    if group == 8: return 28 + k
+    if group == 9: return 31 + k
+    if group == 10: return 34 + k
+    if group == 11: return 37 + k
+    if group == 12: return 40 + k
+    if group == 13: return 43 + k
+    return 45 + k
 
 @wp.func
 def wheel_qpos(group: int, k: int) -> int:
-    if group == 0: return Q_SW + k
-    if group == 1: return Q_FW + k
-    if group == 2: return Q_BW0 + k
-    return Q_BW1 + k
-
+    if group == 0: return 8 + k
+    if group == 1: return 46 + k
+    if group == 2: return 11 + k
+    if group == 3: return 14 + k
+    if group == 4: return 17 + k
+    if group == 5: return 20 + k
+    if group == 6: return 23 + k
+    if group == 7: return 26 + k
+    if group == 8: return 29 + k
+    if group == 9: return 32 + k
+    if group == 10: return 35 + k
+    if group == 11: return 38 + k
+    if group == 12: return 41 + k
+    if group == 13: return 44 + k
+    return 46 + k
 
 @wp.func
 def wheel_parent(group: int) -> int:
     if group == 0: return B_STEER
     if group == 1: return B_FRAME
-    if group == 2: return B_BOGIE0
-    return B_BOGIE1
-
+    if group == 2: return 5
+    if group == 3: return 8
+    if group == 4: return 11
+    if group == 5: return 14
+    if group == 6: return 17
+    if group == 7: return 20
+    if group == 8: return 23
+    if group == 9: return 26
+    if group == 10: return 29
+    if group == 11: return 32
+    if group == 12: return 35
+    if group == 13: return 38
+    return 38
 
 @wp.func
 def wheel_contact(center: wp.vec3, ipos: wp.vec3, root: wp.vec3,
@@ -177,30 +261,32 @@ def build_model(nrow, ncol, extent, nworld):
     for i in range(MAX_STEER_BEAMS):
         mass = ' mass="1"' if i == 0 else ''
         xml.append(f'        <geom name="sb{i}" type="capsule" size="0.0001 0.0001" contype="0" conaffinity="0"{mass}/>\n')
-    for i in range(MAX_WHEELS):
+    for i in range(GROUP_WHEELS):
         xml.append(f'        <body name="sw{i}">\n'
                    f'          <joint name="sw{i}" type="hinge" axis="1 0 0"/>\n'
                    f'          <geom name="swg{i}" type="cylinder" size="0.3 0.1" mass="1" contype="0" conaffinity="0"/>\n'
                    '        </body>\n')
     xml.append('      </body>\n')
-    for side in range(2):
+    for side in range(MAX_JOINTS):
+        jtype = 'hinge' if side < MAX_HINGE else 'ball'
+        lim = ('limited="true" '
+               f'range="{-bogie_lim:.6f} {bogie_lim:.6f}"') if side < MAX_HINGE else ''
+        axis = 'axis="1 0 0" ' if side < MAX_HINGE else ''
         xml.append(f'      <body name="bogie{side}">\n'
-                   f'        <joint name="bogie{side}" type="hinge" axis="1 0 0" '
-                   'limited="true" '
-                   f'range="{-bogie_lim:.6f} {bogie_lim:.6f}"/>\n'
+                   f'        <joint name="bogie{side}" type="{jtype}" {axis}{lim}/>\n'
                    f'        <geom name="bgbasis{side}" type="capsule" '
                    'size="0.0001 0.0001" mass="0.001" contype="0" conaffinity="0"/>\n')
         for i in range(MAX_STEER_BEAMS):
             xml.append(f'        <geom name="bb{side}_{i}" type="capsule" '
                        'size="0.0001 0.0001" contype="0" conaffinity="0"/>\n')
-        for i in range(MAX_WHEELS):
+        for i in range(GROUP_WHEELS):
             xml.append(f'        <body name="bw{side}_{i}">\n'
                        f'          <joint name="bw{side}_{i}" type="hinge" axis="1 0 0"/>\n'
                        f'          <geom name="bwg{side}_{i}" type="cylinder" '
                        'size="0.3 0.1" mass="1" contype="0" conaffinity="0"/>\n'
                        '        </body>\n')
         xml.append('      </body>\n')
-    for i in range(MAX_WHEELS):
+    for i in range(GROUP_WHEELS):
         xml.append(f'      <body name="fw{i}">\n'
                    f'        <joint name="fw{i}" type="hinge" axis="1 0 0"/>\n'
                    f'        <geom name="fwg{i}" type="cylinder" size="0.3 0.1" mass="1" contype="0" conaffinity="0"/>\n'
@@ -293,7 +379,7 @@ def build_kernel():
                 if p_active[w, i] == 0:
                     continue
                 group = p_wheel_group[w, i]
-                k = i % MAX_WHEELS
+                k = i % GROUP_WHEELS
                 bid = wheel_body(group, k)
                 dof = wheel_dof(group, k)
                 axle = W.rot_vec_quat(p_axle[w, i], xquat[w, wheel_parent(group)])
@@ -311,7 +397,7 @@ def build_kernel():
             if p_active[w, i] == 0:
                 continue
             group = p_wheel_group[w, i]
-            center = xpos[w, wheel_body(group, i % MAX_WHEELS)]
+            center = xpos[w, wheel_body(group, i % GROUP_WHEELS)]
             fsum += wp.vec2(center.x, center.y)
             n_active += 1
         if n_active > 0:
@@ -373,7 +459,7 @@ def build_kernel():
             if p_active[w, i] == 0:
                 continue
             group = p_wheel_group[w, i]
-            k = i % MAX_WHEELS
+            k = i % GROUP_WHEELS
             bid = wheel_body(group, k)
             dof = wheel_dof(group, k)
             center = xpos[w, bid]
@@ -457,7 +543,6 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     jnt_pos = np.zeros((nworld, njnt, 3), dtype=np.float32)
     jnt_axis = np.tile(mjm.jnt_axis, (nworld, 1, 1)).astype(np.float32)
     jnt_range = np.tile(mjm.jnt_range, (nworld, 1, 1)).astype(np.float32)
-    jnt_range[:, J_STEER] = (-W.STEER_LIMIT_RAD, W.STEER_LIMIT_RAD)
     dof_damping = np.zeros((nworld, nv), dtype=np.float32)
     geom_pos = np.zeros((nworld, ngeom, 3), dtype=np.float32)
     geom_quat = np.zeros((nworld, ngeom, 4), dtype=np.float32)
@@ -481,13 +566,22 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
     p_beam_half = np.zeros((nworld, N_BEAMS), dtype=np.float32)
     p_beam_rad = np.zeros((nworld, N_BEAMS), dtype=np.float32)
     p_beam_body = np.zeros((nworld, N_BEAMS), dtype=np.int32)
-    p_beam_body[:, :MAX_BEAMS] = B_FRAME
-    p_beam_body[:, MAX_BEAMS:2 * MAX_BEAMS] = B_STEER
-    p_beam_body[:, MAX_BEAMS + MAX_STEER_BEAMS:MAX_BEAMS + 2 * MAX_STEER_BEAMS] = B_BOGIE0
-    p_beam_body[:, MAX_BEAMS + 2 * MAX_STEER_BEAMS:] = B_BOGIE1
     p_wheel_group = np.zeros((nworld, N_WHEELS), dtype=np.int32)
     p_axle = np.zeros((nworld, N_WHEELS, 3), dtype=np.float32)
-    p_anchor_slot = np.zeros((nworld, MAX_WHEELS), dtype=np.int32)
+    p_anchor_slot = np.zeros((nworld, MAX_ANCHORS), dtype=np.int32)
+    p_joint_active = np.zeros((nworld, MAX_JOINTS), dtype=np.int32)
+    p_joint_type = np.zeros((nworld, MAX_JOINTS), dtype=np.int32)
+    p_joint_body = np.zeros((nworld, MAX_JOINTS), dtype=np.int32)
+    p_joint_dof = np.zeros((nworld, MAX_JOINTS), dtype=np.int32)
+
+    p_beam_body[:, :MAX_BEAMS] = B_FRAME
+    p_beam_body[:, MAX_BEAMS:MAX_BEAMS + MAX_STEER_BEAMS] = B_STEER
+    for s in range(MAX_JOINTS):
+        begin = MAX_BEAMS + MAX_STEER_BEAMS + s * MAX_STEER_BEAMS
+        p_beam_body[:, begin:begin + MAX_STEER_BEAMS] = B_JOINT[s]
+        p_joint_body[:, s] = B_JOINT[s]
+        p_joint_dof[:, s] = D_JOINT[s]
+        p_joint_type[:, s] = 0 if s < MAX_HINGE else 1
 
     for w, world in enumerate(worlds):
         place = np.array(world["place"], dtype=np.float32)
@@ -522,61 +616,74 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             jnt_axis[w, J_STEER] = (0, 0, 1)
             dof_damping[w, D_STEER] = 100.0
 
-        joints = [j for j in world.get("joints", [])[:2]
-                  if j["max_angle"] - j["min_angle"] > 1e-6]
-        children = [set(j["child"]) for j in joints]
-        bogie_pos = [np.array(j["pivot_pos"], dtype=np.float32) for j in joints]
-        while len(bogie_pos) < 2:
-            bogie_pos.append(place)
-        for side in range(2):
-            jb = B_BOGIE0 + side * (MAX_WHEELS + 1)
-            jn = J_BOGIE0 + side * (MAX_WHEELS + 1)
-            jd = D_BOGIE0 + side * (MAX_WHEELS + 1)
-            if side < len(joints):
-                jnt_range[w, jn] = (joints[side]["min_angle"],
-                                    joints[side]["max_angle"])
-                jnt_axis[w, jn] = (1.0, 0.0, 0.0)
-                body_pos[w, jb] = bogie_pos[side] - place
-                body_mass[w, jb] = 0.3
-                body_inertia[w, jb] = (0.1, 0.1, 0.1)
-                dof_damping[w, jd] = 0.3
-            else:
-                jnt_range[w, jn] = (0.0, 0.0)
-                jnt_axis[w, jn] = (1.0, 0.0, 0.0)
-                body_pos[w, jb] = (0, 0, 0)
-                body_mass[w, jb] = 0.001
-                body_inertia[w, jb] = (0.001, 0.001, 0.001)
-                dof_damping[w, jd] = 1e6
+        hinges = [j for j in world.get("joints", []) if j["type"] == 0][:MAX_HINGE]
+        balls = [j for j in world.get("joints", []) if j["type"] == 1][:MAX_BALL]
+        active_joints = hinges + balls
+        children = [set(j["child"]) for j in active_joints]
+        joint_pos = [np.array(j["pivot_pos"], dtype=np.float32)
+                     for j in active_joints]
 
-        bb = [0, 0]
+        # Неактивные слоты: почти невесомые, с нулевым ходом и большим демпфером.
+        for s in range(MAX_JOINTS):
+            jb, jn, jd = B_JOINT[s], J_JOINT[s], D_JOINT[s]
+            jnt_pos[w, jn] = (0, 0, 0)
+            body_pos[w, jb] = (0, 0, 0)
+            body_mass[w, jb] = 0.001
+            body_inertia[w, jb] = (0.001, 0.001, 0.001)
+            jnt_range[w, jn] = (0.0, 0.0)
+            dof_damping[w, jd:jd + (1 if s < MAX_HINGE else 3)] = 0.3
+
+        for s, j in enumerate(active_joints):
+            jb, jn, jd = B_JOINT[s], J_JOINT[s], D_JOINT[s]
+            p_joint_active[w, s] = 1
+            body_pos[w, jb] = joint_pos[s] - place
+            body_mass[w, jb] = 0.3
+            body_inertia[w, jb] = (0.1, 0.1, 0.1)
+            if s < MAX_HINGE:
+                ax = np.array(j["axis"], dtype=np.float32)
+                ax /= max(np.linalg.norm(ax), 1e-9)
+                jnt_axis[w, jn] = ax
+                span = j["max_angle"] - j["min_angle"]
+                limited = span < 2.0 * np.pi - 1e-4
+                jnt_range[w, jn] = ((j["min_angle"], j["max_angle"])
+                                    if limited else (-1e6, 1e6))
+                dof_damping[w, jd] = j["damping"] + 0.3
+            else:
+                dof_damping[w, jd:jd + 3] = j["damping"] + 0.3
+
+        bb = [0] * MAX_JOINTS
         sb = 0
         for bi, (cx, cy, cz, dx, dy, dz, rad, hl) in enumerate(world["beams"]):
             if rad < 1e-3:
                 continue
             a_idx = int(world["beam_nodes"][bi][0]) if "beam_nodes" in world else -1
             b_idx = int(world["beam_nodes"][bi][1]) if "beam_nodes" in world else -1
-            owner_bogie = next((s for s, ch in enumerate(children)
-                                if a_idx in ch and b_idx in ch), -1)
-            if owner_bogie >= 0 and bb[owner_bogie] < MAX_STEER_BEAMS:
-                k = bb[owner_bogie]
-                bb[owner_bogie] += 1
-                group = 2 + owner_bogie
-                parent = bogie_pos[owner_bogie]
-                g = (G_BB0 if owner_bogie == 0 else G_BB1) + k
-                slot = (MAX_BEAMS + (1 + owner_bogie) * MAX_STEER_BEAMS) + k
+            owner = next((s for s, ch in enumerate(children)
+                          if a_idx in ch and b_idx in ch), -1)
+            if owner >= 0 and bb[owner] < MAX_STEER_BEAMS:
+                k = bb[owner]
+                bb[owner] += 1
+                group = 2 + owner
+                parent = joint_pos[owner]
+                g = G_JOINT_B[owner] + k
             elif steered and cy < -0.9 and sb < MAX_STEER_BEAMS:
                 group, k = 0, sb
                 sb += 1
                 parent = pivot
                 g = G_SB + k
-                slot = MAX_BEAMS + k
             else:
                 if bi >= MAX_BEAMS:
                     continue
                 group, k = 1, bi
                 parent = place
                 g = G_FB + k
-                slot = bi
+            if group == 1:
+                slot = k
+            elif group == 0:
+                slot = MAX_BEAMS + k
+            else:
+                slot = (MAX_BEAMS + MAX_STEER_BEAMS
+                        + (group - 2) * MAX_STEER_BEAMS + k)
             rel = np.array([cx, cy, cz], dtype=np.float32) - parent
             geom_pos[w, g] = rel
             geom_quat[w, g] = W.quat_from_z_to((dx, dy, dz))
@@ -586,8 +693,8 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             p_beam_half[w, slot] = hl
             p_beam_rad[w, slot] = rad
 
-        used = [set() for _ in range(4)]
-        for i in range(MAX_WHEELS):
+        used = [set() for _ in range(N_GROUPS)]
+        for i in range(MAX_ANCHORS):
             rec = world["wheels"][i]
             pos, axle = rec[:3], rec[3:6]
             r, width, wm, axial, perp = rec[6:11]
@@ -595,34 +702,32 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             if active == 0:
                 continue
             node_idx = int(world["wheel_nodes"][i]) if "wheel_nodes" in world else -1
-            bogie_side = next((s for s, ch in enumerate(children)
-                               if node_idx in ch), -1)
-            if bogie_side >= 0:
-                group = 2 + bogie_side
+            owner = next((s for s, ch in enumerate(children)
+                          if node_idx in ch), -1)
+            if owner >= 0:
+                group = 2 + owner
             elif steered and pos[1] < -0.9:
                 group = 0
             else:
                 group = 1
             k = len(used[group])
-            if k >= MAX_WHEELS:
+            if k >= GROUP_WHEELS:
                 continue
             used[group].add(i)
-            slot = group * MAX_WHEELS + k
-            if i < MAX_WHEELS:
-                p_anchor_slot[w, i] = slot
+            slot = group * GROUP_WHEELS + k
+            p_anchor_slot[w, i] = slot
             p_active[w, slot] = 1
             p_axial[w, slot] = axial
             p_radius[w, slot] = r
             p_motor[w, slot] = motor
             p_drive_sign[w, slot] = 1.0 if axle[0] > 0.0 else -1.0
             p_wheel_group[w, slot] = group
-            first_b = (B_SW, B_FW, B_BW0, B_BW1)[group]
-            first_j = (J_SW, J_FW, J_BW0, J_BW1)[group]
-            first_d = (D_SW, D_FW, D_BW0, D_BW1)[group]
-            first_q = (Q_SW, Q_FW, Q_BW0, Q_BW1)[group]
-            first_g = (G_SW, G_FW, G_BW0, G_BW1)[group]
-            bid, jid, did, qid, g = first_b + k, first_j + k, first_d + k, first_q + k, first_g + k
-            parent = (pivot, place, bogie_pos[0], bogie_pos[1])[group]
+            bid = wheel_body(group, k)
+            jid = wheel_joint(group, k)
+            g = (G_SW if group == 0 else G_FW if group == 1
+                 else G_JOINT_W[group - 2]) + k
+            parent = (pivot if group == 0 else place if group == 1
+                      else joint_pos[group - 2])
             wpos = np.array(pos, dtype=np.float32)
             ax = np.array(axle, dtype=np.float32)
             ax /= max(np.linalg.norm(ax), 1e-9)
@@ -636,16 +741,15 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
             body_inertia[w, bid] = (perp, perp, axial)
             jnt_pos[w, jid] = (0, 0, 0)
             jnt_axis[w, jid] = ax
-            dof_damping[w, did] = W.TIRE_ROLL_DAMPING
-            qpos0[w, qid] = 0.0
+            dof_damping[w, jid] = W.TIRE_ROLL_DAMPING
             geom_size[w, g] = (r, width * 0.5, r)
 
-        groups_info = ((1, B_FW, J_FW, D_FW, G_FW),
-                       (0, B_SW, J_SW, D_SW, G_SW),
-                       (2, B_BW0, J_BW0, D_BW0, G_BW0),
-                       (3, B_BW1, J_BW1, D_BW1, G_BW1))
+        groups_info = [(1, B_FW, J_FW, D_FW, G_FW),
+                       (0, B_SW, J_SW, D_SW, G_SW)]
+        for s in range(MAX_JOINTS):
+            groups_info.append((2 + s, B_JW[s], J_JW[s], D_JW[s], G_JOINT_W[s]))
         for group, first, jfirst, dfirst, gfirst in groups_info:
-            for k in range(MAX_WHEELS):
+            for k in range(GROUP_WHEELS):
                 if k < len(used[group]):
                     continue
                 bid, jid, did, g = first + k, jfirst + k, dfirst + k, gfirst + k
@@ -690,8 +794,12 @@ def fill_model(mjm, m, d, nworld, worlds, hfield, nrow, ncol, extent,
         p_wheel_group=p_wheel_group, p_axle=p_axle,
         p_anchor_slot=p_anchor_slot,
     )
+    p_joint = dict(p_joint_active=p_joint_active, p_joint_type=p_joint_type,
+                   p_joint_body=p_joint_body, p_joint_dof=p_joint_dof)
     out = {}
-    for key, arr in numpy_params.items():
+    for key, arr in list(numpy_params.items()) + list(p_joint.items()):
+        if key not in PARAM_TYPES:
+            PARAM_TYPES[key] = wp.int32 if arr.dtype == np.int32 else wp.float32
         if params is None:
             out[key] = wp.array(arr, dtype=PARAM_TYPES[key])
         else:

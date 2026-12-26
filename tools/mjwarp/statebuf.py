@@ -6,9 +6,9 @@
 
 import warp as wp
 
-STATE_PER_WORLD = 77
-NQ = 34
-NV = 33
+STATE_PER_WORLD = 104
+NQ = 48
+NV = 47
 CAPACITY = 480
 SAVE_EVERY = 30
 

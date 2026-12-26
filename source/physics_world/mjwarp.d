@@ -31,6 +31,9 @@ import physics_world.terrain : TerrainConfig, terrainHeightAt;
 
 enum uint mjMagic = 0x42574A4D;  // "MJWB"
 enum uint mjMaxBeams = 64;
+enum uint mjMaxHinge = 12;
+enum uint mjMaxBall = 0; // ВРЕМЕННО: шары отключены; TODO включить и доделать
+enum uint mjMaxJoints = mjMaxHinge + mjMaxBall;
 enum uint mjMaxWheels = 6;
 enum size_t mjPoolWorlds = 100;  ///< POOL_WORLDS воркера
 /// Базовый кэш аналитических высот на GPU: 513×513 с шагом 0.25 м (±64 м).
@@ -303,6 +306,7 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
         putU32(b, cast(uint) mobile.length);
         foreach (j; mobile)
         {
+            putU32(b, cast(uint) j.type);
             putU32(b, cast(uint) j.pivot);
             putVec3(b, j.pivot < f.nodes.length
                 ? Vector3f(f.nodes[j.pivot].pos.x, f.nodes[j.pivot].pos.y,
@@ -311,6 +315,8 @@ void writeMjWarpBatch(string path, const Buggy[] buggies, double seconds,
             putVec3(b, Vector3f(j.axis.x, j.axis.y, j.axis.z));
             putF32(b, j.minAngle);
             putF32(b, j.maxAngle);
+            putF32(b, j.stiffness);
+            putF32(b, j.damping);
             putU32(b, cast(uint) j.childNodes.length);
             foreach (n; j.childNodes)
                 putU32(b, cast(uint) n);
@@ -792,10 +798,11 @@ struct MjLiveSnapshot
     Vector3f frameVel;
     Vector3f frameAngVel;
     MjWheelPose[mjMaxWheels] wheels;
-    Vector3f[2] bogiePos;
-    Quaternionf[2] bogieRot;
-    Vector3f[2] bogieVel;
-    Vector3f[2] bogieAngVel;
+    bool[mjMaxJoints] jointActive;
+    Vector3f[mjMaxJoints] jointPos;
+    Quaternionf[mjMaxJoints] jointRot;
+    Vector3f[mjMaxJoints] jointVel;
+    Vector3f[mjMaxJoints] jointAngVel;
     float farthest;
     float reachTime;
     float stall;
@@ -850,7 +857,7 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
     import std.format : format;
     server_.command("LIVE_STEP %d %.6f".format(nsteps, throttle));
     const ubyte[] raw = cast(const(ubyte)[]) read(server_.outPath);
-    enforce(raw.length == 472, "неверный размер снимка MJWarp live");
+    enforce(raw.length == 1040, "неверный размер снимка MJWarp live");
     size_t off = 0;
 
     Vector3f readVec()
@@ -891,12 +898,18 @@ MjLiveSnapshot mjLiveStep(uint nsteps, float throttle = 1.0f)
     }
     const ubyte[24] m = raw[off .. off + 24];
     off += 24;
-    foreach (side; 0 .. 2)
+    foreach (side; 0 .. mjMaxJoints)
     {
-        s.bogiePos[side] = readVec();
-        s.bogieRot[side] = readQuat();
-        s.bogieAngVel[side] = readVec();
-        s.bogieVel[side] = readVec();
+        const ubyte[4] a = raw[off .. off + 4];
+        off += 4;
+        s.jointActive[side] = cast(bool) littleEndianToNative!uint(a);
+    }
+    foreach (side; 0 .. mjMaxJoints)
+    {
+        s.jointPos[side] = readVec();
+        s.jointRot[side] = readQuat();
+        s.jointAngVel[side] = readVec();
+        s.jointVel[side] = readVec();
     }
     s.farthest = littleEndianToNative!float(m[0 .. 4]);
     s.reachTime = littleEndianToNative!float(m[4 .. 8]);

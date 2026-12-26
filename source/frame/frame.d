@@ -5,8 +5,8 @@ import std.typecons : Nullable;
 import dlib.math.vector;
 import physics_world.wheel : defaultWheelRadius;
 
-/// Версия раскладки каркаса: меняется вместе с полями Frame/Beam/Anchor.
-enum uint frameVersion = 2;
+/// Версия раскладки каркаса: меняется вместе с полями Frame/Beam/Anchor/Joint.
+enum uint frameVersion = 3;
 
 /*
  * Система координат каркаса задаётся его собственным ортонормированным
@@ -50,22 +50,39 @@ struct Node
     vec3 pos;
 }
 
-/// Ограниченный шарнир между рамой и дочерним телом (тележкой).
-/// Ось задаёт плоскость вращения, углы - пределы в радианах.
-/// Встроенная торсионная пружина и демпфер - лишь слабая центрирующая помощь.
+/// Тип соединения: шар (3 вращательные свободы) или осевой шарнир (1).
+enum JointType { ball, hinge }
+
+/// Шарнир между рамой и дочерним телом (тележкой).
+/// У `ball` ось, углы, пружина и демпфер не используются.
+/// У `hinge` ось задаёт плоскость вращения, углы - пределы в радианах;
+/// встроенная торсионная пружина и демпфер - лишь слабая центрирующая помощь.
 struct Joint
 {
+    JointType type = JointType.hinge;
     size_t pivot;
     vec3 axis;
     float minAngle;
     float maxAngle;
+    float stiffness = 0.0f;
+    float damping = 0.0f;
     size_t[] childNodes;
 }
 
-/// Нулевой диапазон углов - сварка: отдельное тело и шарнир не нужны.
+/// Максимум шарниров в каркасе: технический потолок GPU-батча.
+enum size_t maxJoints = 12;
+
+/// Нулевой диапазон углов осевого шарнира - сварка: отдельное тело не нужно.
 bool isRigidJoint(const Joint j) @property
 {
-    return j.maxAngle - j.minAngle <= 1e-6f;
+    return j.type == JointType.hinge && j.maxAngle - j.minAngle <= 1e-6f;
+}
+
+/// Размах угла >= 2*PI означает полный оборот без упоров.
+bool isFullRotation(const Joint j) @property
+{
+    return j.type == JointType.hinge
+        && j.maxAngle - j.minAngle >= 2.0f * PI - 1e-4f;
 }
 
 /// Только шарниры с ненулевым ходом; жёсткие соединения остаются на раме.
@@ -276,12 +293,20 @@ string frameError(const Frame f)
     {
         if (j.pivot >= f.nodes.length)
             return "шарнир ссылается на негодный узел";
-        if (j.minAngle >= j.maxAngle || !isFinite(j.minAngle)
-            || !isFinite(j.maxAngle))
-            return "негодные пределы угла шарнира";
-        if (!isFinite(j.axis.x) || !isFinite(j.axis.y) || !isFinite(j.axis.z)
-            || j.axis.length < 1e-6f)
-            return "негодная ось шарнира";
+        if (j.type != JointType.ball && j.type != JointType.hinge)
+            return "неизвестный тип шарнира";
+        if (j.type == JointType.hinge)
+        {
+            if (j.minAngle >= j.maxAngle || !isFinite(j.minAngle)
+                || !isFinite(j.maxAngle))
+                return "негодные пределы угла шарнира";
+            if (!isFinite(j.axis.x) || !isFinite(j.axis.y) || !isFinite(j.axis.z)
+                || j.axis.length < 1e-6f)
+                return "негодная ось шарнира";
+            if (!isFinite(j.stiffness) || !isFinite(j.damping)
+                || j.stiffness < 0.0f || j.damping < 0.0f)
+                return "негодная пружина или демпфер шарнира";
+        }
         foreach (n; j.childNodes)
             if (n >= f.nodes.length)
                 return "дочернее тело шарнира ссылается на негодный узел";
@@ -338,9 +363,11 @@ unittest
     assert(j.totalBeamLength == 0.0f);
     assert(j.beamDirectionAt(0) == vec3(0.0f, 1.0f, 0.0f));
 
-    Joint weld = Joint(0, right, 0.0f, 0.0f, [1]);
-    Joint hinge = Joint(0, right, -0.35f, 0.35f, [1]);
+    Joint weld = Joint(JointType.hinge, 0, right, 0.0f, 0.0f, 0.0f, 0.0f, [1]);
+    Joint hinge = Joint(JointType.hinge, 0, right, -0.35f, 0.35f, 0.0f, 0.0f, [1]);
+    Joint ball = Joint(JointType.ball, 0, right, 0.0f, 0.0f, 0.0f, 0.0f, [1]);
     assert(isRigidJoint(weld));
     assert(!isRigidJoint(hinge));
-    assert(mobileJoints([weld, hinge]) == [hinge]);
+    assert(!isRigidJoint(ball));
+    assert(mobileJoints([weld, hinge, ball]) == [hinge, ball]);
 }

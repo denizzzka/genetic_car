@@ -18,8 +18,12 @@ import numpy as np
 import warp as wp
 
 MAX_BEAMS = 64
-MAX_STEER_BEAMS = 16
+MAX_STEER_BEAMS = 6
 MAX_WHEELS = 6
+GROUP_WHEELS = 2
+MAX_HINGE = 12
+MAX_BALL = 0  # ВРЕМЕННО: шары отключены; TODO вернуть MAX_BALL > 0 и доделать
+MAX_JOINTS = MAX_HINGE + MAX_BALL
 NQ_STATE = 34
 NV_STATE = 33
 DT = 1.0 / 120.0
@@ -136,15 +140,19 @@ def load_batch(path):
                   + (u32(), u32()) for _ in range(max_wheels)]
         joints = []
         for _ in range(u32()):
+            jtype = u32()
             pivot = u32()
             pivot_pos = vec3()
             axis = vec3()
             min_angle = f32()
             max_angle = f32()
+            stiffness = f32()
+            damping = f32()
             child = [u32() for _ in range(u32())]
-            joints.append(dict(pivot=pivot, pivot_pos=pivot_pos, axis=axis,
-                               min_angle=min_angle, max_angle=max_angle,
-                               child=child))
+            joints.append(dict(type=jtype, pivot=pivot, pivot_pos=pivot_pos,
+                               axis=axis, min_angle=min_angle,
+                               max_angle=max_angle, stiffness=stiffness,
+                               damping=damping, child=child))
         nodes = [vec3() for _ in range(u32())]
         beam_nodes = [(u32(), u32()) for _ in range(u32())]
         wheel_nodes = [u32() for _ in range(u32())]
@@ -483,17 +491,28 @@ class Session:
                     out += struct.pack("<I3f4f3f", 0, *([0.0] * 10))
                     continue
                 group = int(groups[slot])
-                k = slot % MAX_WHEELS
-                bid = (mj.B_SW, mj.B_FW, mj.B_BW0, mj.B_BW1)[group] + k
+                k = slot % GROUP_WHEELS
+                jbody = self.params["p_joint_body"].numpy()[0]
+                bid = (mj.B_SW + k if group == 0 else
+                       mj.B_FW + k if group == 1 else
+                       int(jbody[group - 2]) + 1 + k)
                 gq = quat_mul(xquat[bid], quat_from_z_to(axle[slot]))
                 out += struct.pack("<I3f4f3f", 1, *xpos[bid], *gq,
                                    *xvel[bid][3:6])
             out += struct.pack("<6f", *(float(self.metrics[k].numpy()[0])
                                         for k in (0, 1, 2, 4, 5, 6)))
-            for side in range(2):
-                bb = mj.B_BOGIE0 + side * (MAX_WHEELS + 1)
+            jactive = self.params["p_joint_active"].numpy()[0]
+            jbody = self.params["p_joint_body"].numpy()[0]
+            out += struct.pack("<%dI" % MAX_JOINTS,
+                               *[int(jactive[side]) for side in range(MAX_JOINTS)])
+            for side in range(MAX_JOINTS):
+                if jactive[side] == 0:
+                    out += struct.pack("<13f", *([0.0] * 13))
+                    continue
+                bb = int(jbody[side])
                 out += struct.pack("<3f4f3f3f", *xpos[bb],
                                    *xquat[bb], *xvel[bb][3:6], *xvel[bb][:3])
+
         else:
             xpos = self.fused["xpos"].numpy()[0]
             xquat = self.fused["xquat"].numpy()[0]

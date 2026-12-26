@@ -16,7 +16,7 @@ import physics_world.route : Route;
 import physics_world.terrain : TerrainConfig;
 
 import frame.frame : Anchor, AnchorKind, Beam, BeamKind, EphemeralBeam,
-    Frame, Node, frameError, frameVersion;
+    Frame, JointType, Node, frameError, frameVersion;
 import genetics.chromosome : Chromosome, SegmentGenes, alleles, maxSegments,
     chromosomeError, chromosomeVersion, segmentGeneCount, speciesGeneCount;
 import genetics.growth : develop, growthGrammarVersion;
@@ -196,10 +196,13 @@ private SavedBuggy readBuggyPayload(ref Reader r)
     frame.joints.length = jointCount;
     foreach (ref j; frame.joints)
     {
+        j.type = cast(JointType) r.u8();
         j.pivot = r.u32();
         j.axis = vec3(r.f32(), r.f32(), r.f32());
         j.minAngle = r.f32();
         j.maxAngle = r.f32();
+        j.stiffness = r.f32();
+        j.damping = r.f32();
         const uint cn = r.u32();
         enforce(cn <= frame.nodes.length, "негодное число узлов дочернего тела");
         j.childNodes.length = cn;
@@ -550,9 +553,12 @@ private string frameMismatch(const Frame grown, const Frame saved)
     else foreach (i, g; grown.joints)
     {
         const auto t = saved.joints[i];
-        if (g.pivot != t.pivot || g.childNodes != t.childNodes
+        if (g.type != t.type || g.pivot != t.pivot
+            || g.childNodes != t.childNodes
             || abs(g.minAngle - t.minAngle) > frameCompareEps
             || abs(g.maxAngle - t.maxAngle) > frameCompareEps
+            || abs(g.stiffness - t.stiffness) > frameCompareEps
+            || abs(g.damping - t.damping) > frameCompareEps
             || (g.axis - t.axis).length > frameCompareEps)
             parts ~= format("шарнир %d не совпал", i);
     }
@@ -604,12 +610,15 @@ private ubyte[] serializeFrame(const Frame frame)
     putU32(bytes, cast(uint) frame.joints.length);
     foreach (j; frame.joints)
     {
+        bytes ~= cast(ubyte) j.type;
         putU32(bytes, cast(uint) j.pivot);
         putF32(bytes, j.axis.x);
         putF32(bytes, j.axis.y);
         putF32(bytes, j.axis.z);
         putF32(bytes, j.minAngle);
         putF32(bytes, j.maxAngle);
+        putF32(bytes, j.stiffness);
+        putF32(bytes, j.damping);
         putU32(bytes, cast(uint) j.childNodes.length);
         foreach (n; j.childNodes)
             putU32(bytes, cast(uint) n);
@@ -648,12 +657,15 @@ private ubyte[] serializeFrameQuantized(const Frame frame)
     putU32(bytes, cast(uint) frame.joints.length);
     foreach (j; frame.joints)
     {
+        bytes ~= cast(ubyte) j.type;
         putU32(bytes, cast(uint) j.pivot);
         putQuantized(bytes, j.axis.x);
         putQuantized(bytes, j.axis.y);
         putQuantized(bytes, j.axis.z);
         putQuantized(bytes, j.minAngle);
         putQuantized(bytes, j.maxAngle);
+        putQuantized(bytes, j.stiffness);
+        putQuantized(bytes, j.damping);
         putU32(bytes, cast(uint) j.childNodes.length);
         foreach (n; j.childNodes)
             putU32(bytes, cast(uint) n);
@@ -906,10 +918,13 @@ private Frame readFrame(ref Reader r)
     f.joints.length = jointCount;
     foreach (ref j; f.joints)
     {
+        j.type = cast(JointType) r.u8();
         j.pivot = r.u32();
         j.axis = vec3(r.f32(), r.f32(), r.f32());
         j.minAngle = r.f32();
         j.maxAngle = r.f32();
+        j.stiffness = r.f32();
+        j.damping = r.f32();
         const uint cn = r.u32();
         enforce(cn <= f.nodes.length, "негодное число узлов дочернего тела");
         j.childNodes.length = cn;

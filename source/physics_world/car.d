@@ -18,8 +18,9 @@ import dlib.core.ownership;
 // frame.frame импортируется поимённо.
 import frame.frame : origin, frameUp = up, frameForward = forward,
     frameRight = right, frameBackward = backward,
-    Frame, Node, Beam, Anchor, AnchorKind, BeamKind, Joint,
-    asBeam, isConnected, isRigidJoint, initialMotorPower,
+    Frame, Node, Beam, Anchor, AnchorKind, BeamKind, Joint, JointType,
+    asBeam, isConnected, isFullRotation, isRigidJoint, maxJoints,
+    initialMotorPower,
     heightOf, alongCourse, acrossCourse, courseYaw;
 import physics_world.engine;
 import physics_world.physics;
@@ -343,8 +344,8 @@ final class BuggyPhysics
     /// расширяем: рычаг живёт в том же мире, что и мастер.
     private PhysBody steer;
     private PhysSteerJoint steerJoint_;
-    private PhysBody[2] bogie;
-    private size_t[][2] bogieBeams_;
+    private PhysBody[] bogie;
+    private size_t[][] bogieBeams_;
 
     /// Балки рулевой сборки: стойка вперёд от передней центральной ноды и, если
     /// на её конце поперечина, её половины. Все они едут на одном шарнире.
@@ -1600,9 +1601,11 @@ version (unittest)
                 steerLimitRad);
         }
 
-        // ВРЕМЕННО: тестовые боковые тележки на ограниченных шарнирах.
+        // Дочерние тела по эволюционирующим шарнирам каркаса.
+        bogie.length = maxJoints;
+        bogieBeams_.length = maxJoints;
         size_t side;
-        foreach (j; frame.joints[0 .. min(2, frame.joints.length)])
+        foreach (j; frame.joints[0 .. min(maxJoints, frame.joints.length)])
         {
             if (isRigidJoint(j))
                 continue;
@@ -1626,8 +1629,12 @@ version (unittest)
                 if (j.childNodes.canFind(b.a) && j.childNodes.canFind(b.b))
                     bogieBeams_[side] ~= i;
             }
-            world.newRevoluteJoint(master, body, pivot, j.axis,
-                j.minAngle, j.maxAngle);
+            if (j.type == JointType.ball)
+                world.newBallJoint(master, body, pivot);
+            else
+                world.newRevoluteJoint(master, body, pivot, j.axis,
+                    j.minAngle, j.maxAngle, j.stiffness, j.damping,
+                    !isFullRotation(j));
             ++side;
         }
 
@@ -1967,12 +1974,19 @@ version (unittest)
                     pivotParentLocal = steerBuildQuat.conj.rotate(
                         nodePos - steer.worldPosition);
                 }
-                foreach (side, j; frame.joints[0 .. min(2, frame.joints.length)])
-                    if (bogie[side] !is null && j.childNodes.canFind(a.node))
+                size_t side;
+                foreach (j; frame.joints[0 .. min(maxJoints, frame.joints.length)])
+                {
+                    if (!isRigidJoint(j))
                     {
-                        parent = bogie[side];
-                        pivotParentLocal = nodePos - bogie[side].worldPosition;
+                        if (bogie[side] !is null && j.childNodes.canFind(a.node))
+                        {
+                            parent = bogie[side];
+                            pivotParentLocal = nodePos - bogie[side].worldPosition;
+                        }
+                        ++side;
                     }
+                }
                 world.newAxleJoint(wheel, parent, pivotParentLocal);
             }
 

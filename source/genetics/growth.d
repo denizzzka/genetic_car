@@ -8,12 +8,12 @@ import std.typecons : Nullable;
 // это втрое дороже libc-варианта.
 import core.stdc.math : expf;
 
-import dlib.math.vector : distance, dot, vec3;
+import dlib.math.vector : cross, distance, dot, vec3;
 import dlib.math.utils : clamp;
 import core.sync.mutex;
 
-import frame.frame : Anchor, AnchorKind, Beam, Frame, Joint, Node, forward, up,
-    alongCourse, mobileJoints, right;
+import frame.frame : Anchor, AnchorKind, Beam, Frame, Joint, JointType, Node,
+    forward, up, alongCourse, maxJoints, mobileJoints, right;
 import physics_world.physics : beamHitsTyre, wheelWidth;
 import physics_world.wheel : defaultWheelRadius, wheelAxle;
 
@@ -625,9 +625,12 @@ Nullable!Frame develop(const Chromosome chr)
     // ВРЕМЕННО: тестовый шарнир на задней оси основателя (шестиколёсная
     // тележка трёхосного грузовика, предел ±20°). Убрать, когда шарниры
     // станут эволюционирующим геном грамматики.
-    if (alleles(chr) == alleles(Chromosome.init))
-        attachFounderBogie(g.f);
-    g.f.joints = mobileJoints(g.f.joints);
+    attachJointBogies(g.f, c, g);
+    Joint[] hinges, balls;
+    foreach (j; mobileJoints(g.f.joints))
+        (j.type == JointType.hinge ? hinges : balls) ~= j;
+    g.f.joints = (hinges ~ balls)[0 .. min(maxJoints, hinges.length
+        + balls.length)].dup;
 
     // Машина без колёс не едет: null — сигнал отбору, что хромосома мертва.
     if (g.f.anchors.length < 2)
@@ -635,29 +638,113 @@ Nullable!Frame develop(const Chromosome chr)
     return Nullable!Frame(g.f);
 }
 
-/// ВРЕМЕННО: прикрепить к основателю две независимые боковые тележки
-/// (вид слева: прямая балка между центрами двух колёс, шарнир по центру,
-/// подкос от рамы). Использует уже выращенные задние рычаги к ведущим
-/// колёсам: полуось остаётся на месте, подкос уходит на шарнир тележки.
-/// Ведущая только первая задняя ось.
-private void attachFounderBogie(ref Frame f)
+/// Детерминированное число [0, 1) из индекса узла и соли.
+private float unitRand(size_t seed, uint salt) pure nothrow @nogc
 {
-    import frame.frame : Joint, Beam;
+    return cast(float)(mixIndex(cast(uint) seed ^ salt) & 0xFFFF) / 65536.0f;
+}
 
+/// Параметры шарнира из генов: тип, произвольная ось, размах, слабая пружина.
+private Joint jointFromGenes(const Chromosome c, size_t node,
+    const vec3 leverDir, size_t[] child)
+{
+    import frame.frame : Joint, JointType, up, right;
+
+    // ВРЕМЕННО: шары отключены, все шарниры осевые.
+    // TODO: вернуть выбор по jointHingeShare и включить MAX_BALL > 0.
+    const JointType type = JointType.hinge;
+    vec3 baseAxis = cross(leverDir, up);
+    if (baseAxis.length < 1e-5f)
+        baseAxis = right;
+    baseAxis /= baseAxis.length;
+    const vec3 turned = baseAxis * cos(c.jointAxisRoll)
+        + cross(leverDir, baseAxis) * sin(c.jointAxisRoll)
+        + leverDir * c.jointAxisTilt;
+    const vec3 axis = turned / turned.length;
+
+    float lo = -c.jointAngleLimit, hi = c.jointAngleLimit;
+    if (c.jointAngleLimit >= PI - 1e-4f)
+    {
+        lo = -2.0f * PI;
+        hi = 2.0f * PI;
+    }
+    return Joint(type, node, axis, lo, hi,
+        c.jointStiffness, c.jointDamping, child);
+}
+
+/// Эволюционирующие шарниры: тележки на ведущих осях плюс дополнительные
+/// разрезы жёсткости по сродству фаз. Все параметры - из генома.
+private void attachJointBogies(ref Frame f, const Chromosome c,
+    const Growth g)
+{
+    import frame.frame : Joint, Beam, reachableWithout, isFullRotation;
+
+    if (f.joints.length >= maxJoints)
+        return;
+
+    // Дополнительные шарниры на выращенных узлах по сродству их фазы.
+    bool[] cabin = new bool[f.nodes.length];
+    foreach (cn; cockpitMountNodes())
+        if (cn < cabin.length)
+            cabin[cn] = true;
+    foreach (i; g.scaffoldNodes .. f.nodes.length)
+    {
+        if (f.joints.length >= maxJoints || i == 0)
+            continue;
+        const phase = i < g.nodePhase.length ? g.nodePhase[i] : 0;
+        const float affinity = phase < c.segments.length
+            ? c.segments[phase].jointAffinity : 0.0f;
+        if (affinity <= 0.0f
+            || unitRand(i, 0x55AA55AAu) >= affinity * c.jointRate)
+            continue;
+
+        const bool[] reach = reachableWithout(f, i, i);
+        size_t[] child;
+        bool clean = true;
+        size_t crossings;
+        foreach (n; 0 .. f.nodes.length)
+            if (reach[n])
+            {
+                if (n < cabin.length && cabin[n])
+                    clean = false;
+                child ~= n;
+            }
+        if (!clean || child.length < 2)
+            continue;
+        // Ни одна балка не может пересекать разрез, кроме одной опорной у узла.
+        foreach (b; f.beams)
+        {
+            const bool inA = (b.a == i || reach[b.a]) && (b.b == i || reach[b.b]);
+            const bool outA = (b.a != i && !reach[b.a])
+                && (b.b != i && !reach[b.b]);
+            if (!inA && !outA)
+            {
+                if (++crossings > 1)
+                    clean = false;
+            }
+        }
+        if (!clean)
+            continue;
+        f.joints ~= jointFromGenes(c, i, f.beamDirectionAt(i), child);
+    }
+
+    // Ведущие задние оси: теперь каждая может получить шар или осевой шарнир.
     size_t rightRear = size_t.max, leftRear = size_t.max;
     float rearY = -float.max;
     foreach (a; f.anchors)
-    {
-        const p = f.nodes[a.node].pos;
-        if (p.y > rearY + 1e-4f)
+        if (a.kind == AnchorKind.motorWheel)
         {
-            rearY = p.y;
-            rightRear = a.node;
-            leftRear = size_t.max;
+            const p = f.nodes[a.node].pos;
+            if (p.y > rearY + 1e-4f)
+            {
+                rearY = p.y;
+                rightRear = a.node;
+                leftRear = size_t.max;
+            }
+            else if (abs(p.y - rearY) < 1e-4f
+                && p.x < f.nodes[rightRear].pos.x)
+                leftRear = a.node;
         }
-        else if (abs(p.y - rearY) < 1e-4f && p.x < f.nodes[rightRear].pos.x)
-            leftRear = a.node;
-    }
     if (rightRear == size_t.max || leftRear == size_t.max)
         return;
 
@@ -668,12 +755,15 @@ private void attachFounderBogie(ref Frame f)
     const float secondY = rearY + 0.85f;
     const float midY = 0.5f * (rearY + secondY);
     const float rad = 0.045f;
-    const float limit = 20.0f * PI / 180.0f;
 
     foreach (side; 0 .. 2)
     {
+        if (f.joints.length >= maxJoints)
+            break;
         const float s = side == 0 ? 1.0f : -1.0f;
         const size_t outerOld = side == 0 ? rightRear : leftRear;
+        if (unitRand(outerOld, 0x1234ABCDu) >= c.jointRate)
+            continue;
 
         size_t axleBeam = size_t.max, strutBeam = size_t.max;
         size_t leverFront = size_t.max, spine = size_t.max;
@@ -692,7 +782,7 @@ private void attachFounderBogie(ref Frame f)
                 break;
             }
         if (axleBeam == size_t.max || strutBeam == size_t.max)
-            return;
+            continue;
 
         const size_t pivot = f.nodes.length;
         f.nodes ~= Node(vec3(s * leverX, midY, rearZ));
@@ -702,8 +792,6 @@ private void attachFounderBogie(ref Frame f)
         f.nodes ~= Node(vec3(s * outerX, secondY, rearZ));
         f.anchors ~= Anchor(axle2, AnchorKind.wheel, wheelR);
 
-        // Подкос от рамы теперь держит шарнир; полуось (leverFront -> outerOld)
-        // остаётся прежней балкой и едет вместе с тележкой.
         if (f.beams[strutBeam].a == leverFront)
             f.beams[strutBeam].a = pivot;
         else
@@ -713,12 +801,12 @@ private void attachFounderBogie(ref Frame f)
         f.beams ~= new Beam(pivot, leverRear, rad);
         f.beams ~= new Beam(leverRear, axle2, rad);
 
+        const vec3 leverDir = (f.nodes[leverRear].pos
+            - f.nodes[leverFront].pos).normalized;
         size_t[] child = [leverFront, pivot, leverRear, outerOld, axle2];
-        f.joints ~= Joint(pivot, vec3(1.0f, 0.0f, 0.0f),
-            -limit, limit, child);
+        f.joints ~= jointFromGenes(c, pivot, leverDir, child);
     }
 }
-
 /// Один такт роста: каждый конец сам выбирает, куда ему расти. `true`, если
 /// что-то выросло, — значит, есть смысл сделать ещё такт.
 ///
